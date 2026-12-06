@@ -13,3 +13,7 @@ NodeHost/src/app-linux
 NodeHost/src/app-macos
 .env
 NodeHost/src/version.json
+
+# Rust host build artifacts
+RustHost/target/
+poc/*/target/

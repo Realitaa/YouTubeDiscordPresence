@@ -1,0 +1,22 @@
+[package]
+name = "youtube-discord-presence-host"
+version = "1.7.0"
+edition = "2021"
+description = "Rust Native Messaging Host for the YouTubeDiscordPresence browser extension"
+license = "MIT"
+
+# The extension compares this version against REQUIRED_NATIVE_VERSION ("1.7.0")
+# in Extension/background.js. Keep in lock-step with NodeHost/package.json.
+
+[[bin]]
+name = "youtubediscordpresence-host"
+path = "src/main.rs"
+
+[dependencies]
+presenceforge = "=0.3.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = true
