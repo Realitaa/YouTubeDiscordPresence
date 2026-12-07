@@ -32,8 +32,9 @@ If you've already downloaded the extension, **skip the first step!**
 <a href="https://chromewebstore.google.com/detail/youtubediscordpresence/hnmeidgkfcbpjjjpmjmpehjdljlaeaaa"><img alt="Download on the Chrome Web Store" src="https://developer.chrome.com/static/docs/webstore/branding/image/HRs9MPufa1J1h5glNhut.png" height=60px></img></a>
 <a href="https://addons.mozilla.org/en-US/firefox/addon/youtubediscordpresence/"><img alt="Download on the Firefox Addon Store" src="https://extensionworkshop.com/assets/img/documentation/publish/get-the-addon-178x60px.dad84b42.png" height=60px></img></a>
 
-2. Download the latest `YTDPsetup.msi` file in [**<ins>Releases</ins>**](https://github.com/XFG16/YouTubeDiscordPresence/releases/latest) and **run it on your device** to install the secondary desktop component.
-   - **Note:** Only Windows is currently supported.
+2. Build and register the desktop component in [`NativeHost/`](NativeHost/README.md)
+   (`cargo build --release`, then the browser registration manifest).
+   - **Note:** Linux is verified; Windows/macOS builds exist but are not E2E-tested yet.
 
 Still confused? Watch the **installation tutorial** on YouTube using [**<ins>this link</ins>**](https://www.youtube.com/watch?v=BWPNqPGFyL4).
 
@@ -59,17 +60,17 @@ Go [here](https://github.com/XFG16/YouTubeDiscordPresence/issues/new/choose) and
 
 ## Building
 
-Desktop application:
+Desktop application (Rust Native Messaging Host):
 
-- `npm run compile`
-- Replace the existing `YTDPwin.exe` in `C:\Program Files\YouTubeDiscordPresence` with the newly compiled one.
-
-- Building the `.msi`: Download **Visual Studio 2026** with the **Microsoft Visual Studio Installer Project** extension. Open `Host\YTDPsetup\YTDPsetup.vdproj` and build `YTDPsetup`.
+- `cd NativeHost && cargo build --release`
+- Register `target/release/youtubediscordpresence-host` as Native Messaging host
+  `com.ytdp.discord.presence` — see [`NativeHost/README.md`](NativeHost/README.md).
 
 Extension:
 
 - Download the `Extension` directory and load the extension into your browser manually.
-  - Chrome: add the local extension's ID to the `allowed_origins` array at `C:\Program Files\YouTubeDiscordPresence\main.json`.
+  - Chrome: add the local extension's ID to the `allowed_origins` array in your
+  Native Messaging registration manifest (see [`NativeHost/README.md`](NativeHost/README.md)).
 
 ---
 

@@ -1,0 +1,136 @@
+//! Application lifecycle and extension-message dispatch.
+//!
+//! Owns the mapping from inbound Native Messaging values to presence
+//! actions (see `docs/compatibility.md` for the full contract):
+//!
+//! - `{ "presenceData": "#*IDLE*#" }` → clear everywhere.
+//! - `{ "presenceData": {...}, "jsApplicationType": ... }` → update,
+//!   switching the Discord application first when the type changed.
+//! - `{ "getNativeVersion": true }` → version reply.
+//!
+//! Dispatch order: idle string first, then presenceData, then version —
+//! first, then presenceData, then getNativeVersion. Stdout is written
+//! only through [`crate::native_messaging`]; diagnostics go to stderr.
+
+use std::io::Write;
+
+use serde_json::Value;
+
+use crate::activity;
+use crate::discord::{error_message, success_message, AppKind, PresenceManager, IDLE_MESSAGE};
+use crate::native_messaging::write_message;
+
+/// Host version reported to the extension. Must match
+/// `REQUIRED_NATIVE_VERSION` in `../Extension/background.js` ("1.7.0")
+/// The extension compares versions and
+/// re-asks when ours is older; reporting the same version keeps behaviour
+/// identical.
+pub const NATIVE_VERSION: &str = "1.7.0";
+
+/// Handle one incoming message. Returns false only if writing the reply
+/// failed (host stdout broken -> nothing more can be delivered).
+pub fn dispatch(message: &Value, manager: &mut PresenceManager, stdout: &mut impl Write) -> bool {
+    let presence = message.get("presenceData");
+
+    // Idle / clear — checked first.
+    if presence == Some(&Value::String(IDLE_MESSAGE.to_string())) {
+        if !reply(stdout, &success_message("CLEAR_REQUEST_RECEIVED")) {
+            return false;
+        }
+        manager.clear();
+        return true;
+    }
+
+    // Presence update.
+    if let Some(presence_value) = presence {
+        if !reply(stdout, &success_message("UPDATE_REQUEST_RECEIVED")) {
+            return false;
+        }
+        match serde_json::from_value::<activity::Activity>(presence_value.clone()) {
+            Ok(activity) => {
+                handle_update(message, manager, &activity, stdout);
+            }
+            Err(e) => {
+                let _ = reply(
+                    stdout,
+                    &error_message("FATAL_RUNTIME_ERROR", Some(&e.to_string())),
+                );
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Version query.
+    if message.get("getNativeVersion").is_some() {
+        if !reply(stdout, &success_message("VERSION_REQUEST_RECEIVED")) {
+            return false;
+        }
+        return reply(
+            stdout,
+            &serde_json::json!({"nativeVersion": NATIVE_VERSION}),
+        );
+    }
+
+    // Unknown shape (e.g. legacy-only fields without presenceData):
+    // Silently ignored apart from the parse-error path.
+    eprintln!("[ytdp-host] ignoring message without presenceData/getNativeVersion: {message}");
+    true
+}
+
+fn handle_update(
+    message: &Value,
+    manager: &mut PresenceManager,
+    activity: &activity::Activity,
+    stdout: &mut impl Write,
+) {
+    let requested = message
+        .get("jsApplicationType")
+        .and_then(|v| v.as_str())
+        .and_then(AppKind::from_extension_value);
+
+    match requested {
+        Some(kind) if kind != manager.current_app() => {
+            // Clear -> destroy all -> rediscover with the new app id
+            // -> update with the new payload.
+            manager.switch_app(kind, activity);
+        }
+        _ => match manager.update(activity) {
+            Ok(()) => {}
+            Err(e) => {
+                let _ = reply(stdout, &error_message("PRESENCE_UPDATING_ERROR", Some(&e)));
+                // Clear presence after a total update failure.
+                manager.clear();
+            }
+        },
+    }
+}
+
+fn reply(stdout: &mut impl Write, value: &Value) -> bool {
+    match write_message(stdout, value) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("[ytdp-host] failed to write reply: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn version_matches_extension_requirement() {
+        // Extension/background.js: REQUIRED_NATIVE_VERSION = "1.7.0".
+        assert_eq!(NATIVE_VERSION, "1.7.0");
+        assert_eq!(env!("CARGO_PKG_VERSION"), "1.7.0");
+    }
+
+    #[test]
+    fn version_reply_shape() {
+        let v = json!({ "nativeVersion": NATIVE_VERSION });
+        assert_eq!(v["nativeVersion"], "1.7.0");
+    }
+}

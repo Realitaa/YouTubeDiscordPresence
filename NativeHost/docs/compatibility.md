@@ -1,0 +1,131 @@
+# Compatibility
+
+The extension in `../Extension/` is a finished consumer. This document
+is the contract the host satisfies, audited from its source
+(`background.js`, `popup.js`, `content.js`). The extension must not be
+changed to accommodate this host.
+
+## Native Messaging contract
+
+| Item | Value |
+|---|---|
+| Host name | `com.ytdp.discord.presence` |
+| Framing | 4-byte little-endian length + UTF-8 JSON, both directions (`native_messaging.rs`) |
+| Stdout | Framed replies only; all diagnostics to stderr |
+| EOF on stdin | Clear presence on connected endpoints, close, exit 0 |
+
+### Extension → host
+
+| Message | Meaning | Host action |
+|---|---|---|
+| `{"getNativeVersion": true}` | Version query (sent on connect, and whenever the stored version status is stale) | Reply `VERSION_REQUEST_RECEIVED`, then `{"nativeVersion": "1.7.0"}` |
+| `{"presenceData": {...}, "jsApplicationType": "youtube"\|"youtubeMusic", ...}` | Presence update; `presenceData` is the final Discord activity object, legacy fields (`cppData`, `jsTitle`, …) are ignored | Reply `UPDATE_REQUEST_RECEIVED`, then fan out; reply `PRESENCE_UPDATING_ERROR` + clear when every endpoint fails |
+| `{"presenceData": "#*IDLE*#"}` | Idle / playback stopped | Reply `CLEAR_REQUEST_RECEIVED`, then clear everywhere |
+
+Dispatch order: idle string first, then `presenceData`, then
+`getNativeVersion`.
+Messages without any of these shapes are ignored (logged to stderr).
+
+### Host → extension
+
+| Reply | Meaning |
+|---|---|
+| `{"nativeVersion": "1.7.0"}` | Host version; must equal `REQUIRED_NATIVE_VERSION` in `background.js` |
+| `{"data": "0_SUCCESS: <EVENT>"}` | Lifecycle notices the extension logs (`PRESENCE_UPDATED`, `PRESENCE_CLEARED`, `VERSION_REQUEST_RECEIVED`, …) |
+| `{"data": "1_CLIENT_ERROR: <EVENT>[: <detail>]"}` | Failures; the extension console-logs any `data` containing “error” (case-insensitive) as an error |
+
+The extension sets `isNativeConnected` from any host reply, so the
+version reply doubles as the connection signal.
+
+### Activity payload
+
+Built by `generatePresenceData()` in the extension and forwarded here:
+
+- `type`: `3` Watching (YouTube) / `2` Listening (YouTube Music)
+- `status_display_type`: `2` for YouTube Music only (song as status)
+- `details`, `state`: title/byline, pre-truncated to 128 chars
+- `assets`: `large_image` (thumbnail URL or bundled asset key),
+  `large_text`, optional `small_image`/`small_text`
+- `timestamps`: `{start, end}` in **milliseconds**. Note the extension
+  computes them from fractional-second player values, so real payloads
+  carry floats (e.g. `1796578613041.966`); the host truncates to
+  integer ms on deserialisation. Livestreams send only `start`.
+- `buttons`: 0–2 entries (`Watch Video`/`Listen Along`/`Watch
+  Livestream`, `View Channel`); omitted entirely when empty.
+
+## Host behaviour
+
+- Dispatch order: idle string → `presenceData` → `getNativeVersion`.
+- Reply strings use `0_SUCCESS:` / `1_CLIENT_ERROR:` prefixes
+  (`CONNECTED_TO_PIPE_{n}`, `CONNECTED_TO_{n}_DISCORD_CLIENTS`,
+  `PRESENCE_UPDATED`, `PRESENCE_CLEARED`, `PRESENCE_UPDATING_ERROR`,
+  `CLIENT_CONNECTION_ERROR`, `NO_CLIENTS_CONNECTED`,
+  `NO_DISCORD_CLIENTS_CONNECTED`, `FATAL_RUNTIME_ERROR`).
+- App switch: clear with old app → drop all connections → rediscover →
+  reconnect with new app id → replay latest activity.
+- Total update failure triggers a clear.
+- Multi-endpoint fan-out with per-endpoint failure isolation and a
+  single reconnect+replay retry.
+- EOF: clear, close all, exit 0. Version `1.7.0`.
+- Discovery covers endpoints 0..9 and runs lazily at message
+  boundaries (10s cadence); the host is single-threaded and the
+  extension's ~1s update cadence keeps it fresh during playback.
+- Application errors from Discord are surfaced as
+  `PRESENCE_UPDATING_ERROR`. Live Discord reports them as
+  `evt: "ERROR"` + `data:{code,message}`; the drain checks that shape
+  plus a top-level `"error"` shape.
+- **Fractional timestamps are normalised** (see above): the extension's
+  float epoch-ms values are truncated to integer ms on deserialisation.
+- **Invalid `presenceData`** ends the session with
+  `FATAL_RUNTIME_ERROR`. Valid extension payloads never reach this
+  (contract tests cover the real shapes, including fractional
+  timestamps).
+- No `CLIENT_READY_PIPE_{n}` / `CLIENT_DISCONNECTED_PIPE_{n}` events:
+  the sync client reports state via return values. The extension only
+  logs those strings; nothing depends on them functionally.
+- Connect/handshake and response waits are time-bounded (5s), so a
+  wedged Discord IPC endpoint cannot wedge native-messaging replies
+  forever.
+
+## Known extension-side quirks (documented, not patched)
+
+1. The popup shows a red “Incompatible operating system” banner on
+   every non-Windows OS (`info.os != "win"` check in `popup.js`). It is
+   display-only and does not block presence. Status that matters is
+   the `Desktop: v1.7.0` line at the bottom of the popup.
+2. The version gate is hard-coded (`REQUIRED_NATIVE_VERSION = "1.7.0"`).
+   Bumping the host version requires a coordinated extension release;
+   this host therefore reports `1.7.0`.
+3. Legacy message fields are ignored; only
+   `presenceData`, `jsApplicationType`, and `getNativeVersion` are read.
+
+## Test status
+
+Verified:
+
+- `cargo check`, `cargo fmt --check`, `cargo test` — unit tests plus
+  `tests/native_messaging.rs` (framing, sequential messages, malformed
+  input) and `tests/extension_contract.rs` (Watching/Listening/
+  livestream payloads, fractional timestamps, reply formats, version
+  pin). No browser or Discord needed.
+- Manual stdio test (`manual_test.py`) against a running Discord
+  desktop app on Linux: version query, YouTube update
+  (`PRESENCE_UPDATED`), idle clear, clean EOF exit 0.
+- Live field diagnosis (Dec 2026): service-worker log exposed the
+  fractional-timestamp rejection; fixed in-host. After the fix,
+  presence reaches Discord end-to-end during real playback.
+
+Not tested / limitations:
+
+- Discord kill/restart cycle live: reconnect-once is implemented, but a
+  full restart E2E against a user's running Discord was not performed.
+- Windows: named pipes are supported by the underlying library, but
+  registry registration and packaging (an `.msi` installer) are not
+  done yet; Windows E2E remains future work.
+- macOS: socket discovery relies on PresenceForge's `$TMPDIR`
+  handling; no macOS E2E run yet.
+- Firefox E2E: registration follows the documented manifest shape;
+  Chrome/Chromium E2E is the verified path.
+- Flatpak/Snap Discord: discovery enumerates those directories and the
+  host runs unsandboxed as a native-messaging host; visibility verified
+  only for the standard `.deb` install so far.

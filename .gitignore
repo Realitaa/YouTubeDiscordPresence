@@ -1,6 +1,4 @@
 .DS_Store
-Host/YTDPsetup/Debug
-Host/YTDPsetup/Release
 .vscode
 .vs
 *.o
@@ -8,12 +6,7 @@ Host/YTDPsetup/Release
 *.exe
 *.out
 *.zip
-NodeHost/node_modules
-NodeHost/src/app-linux
-NodeHost/src/app-macos
 .env
-NodeHost/src/version.json
 
 # Rust host build artifacts
-RustHost/target/
-poc/*/target/
+NativeHost/target/

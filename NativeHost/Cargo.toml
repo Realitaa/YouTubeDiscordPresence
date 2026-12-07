@@ -6,7 +6,10 @@ description = "Rust Native Messaging Host for the YouTubeDiscordPresence browser
 license = "MIT"
 
 # The extension compares this version against REQUIRED_NATIVE_VERSION ("1.7.0")
-# in Extension/background.js. Keep in lock-step with NodeHost/package.json.
+# in Extension/background.js. Keep in lock-step with the extension.
+
+[lib]
+path = "src/lib.rs"
 
 [[bin]]
 name = "youtubediscordpresence-host"
