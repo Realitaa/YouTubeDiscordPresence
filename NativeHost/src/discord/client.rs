@@ -25,11 +25,19 @@ use serde_json::{json, Value};
 
 use crate::activity::Activity;
 
-/// Total budget for one endpoint connect+handshake and for the
-/// nonce-matched response drain. Discord normally answers in
-/// milliseconds; without a bound, a wedged Discord IPC endpoint blocks
-/// the host (and therefore native-messaging replies) forever.
-pub(crate) const CONNECT_TIMEOUT_MS: u64 = 5_000;
+/// Total budget for one endpoint connect+handshake. Discord normally
+/// answers in milliseconds, but under connection churn (e.g. Flatpak
+/// startup/login) the READY dispatch can take several seconds; 15s
+/// covers observed >10s spikes without letting a wedged endpoint block
+/// the host forever.
+pub(crate) const CONNECT_TIMEOUT_MS: u64 = 15_000;
+
+/// Budget for the nonce-matched SET_ACTIVITY response drain in
+/// [`set_activity_on`]. The socket is already connected and handshaken,
+/// so a healthy Discord answers in milliseconds; keep this tighter
+/// than the connect budget so a wedged endpoint triggers the
+/// manager's reconnect-once path promptly instead of stalling fan-out.
+pub(crate) const RESPONSE_TIMEOUT_MS: u64 = 5_000;
 
 /// A single Discord endpoint (one discovered socket/pipe).
 pub(crate) struct Endpoint {
@@ -134,11 +142,11 @@ pub(crate) fn set_activity_on(
     // The recv itself is still blocking; the deadline is checked between
     // frames, and a timeout is reported as a normal per-endpoint error
     // which triggers the reconnect-once path in the manager.
-    let deadline = Instant::now() + Duration::from_millis(CONNECT_TIMEOUT_MS);
+    let deadline = Instant::now() + Duration::from_millis(RESPONSE_TIMEOUT_MS);
     loop {
         if Instant::now() >= deadline {
             return Err(format!(
-                "timed out after {CONNECT_TIMEOUT_MS}ms waiting for Discord response"
+                "timed out after {RESPONSE_TIMEOUT_MS}ms waiting for Discord response"
             ));
         }
         let (opcode, response) = client
@@ -157,5 +165,24 @@ pub(crate) fn set_activity_on(
             return Ok(());
         }
         // Unrelated frame (stale response/event): keep draining for ours.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_budget_covers_slow_flatpak_handshake() {
+        // Investigation observed Flatpak Discord READY latencies above
+        // 10s under connection churn; 5s produced NO_CLIENTS_CONNECTED.
+        assert_eq!(CONNECT_TIMEOUT_MS, 15_000);
+    }
+
+    #[test]
+    fn response_budget_stays_tight() {
+        // SET_ACTIVITY drain must not inherit the connect budget: a
+        // wedged endpoint should fail fast into reconnect-once.
+        assert_eq!(RESPONSE_TIMEOUT_MS, 5_000);
     }
 }
