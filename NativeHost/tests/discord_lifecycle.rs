@@ -517,9 +517,17 @@ mod win_fake {
 fn unix_relaunch_recovers_with_continuous_updates_and_replay() {
     use std::path::PathBuf;
 
-    let dir = std::env::temp_dir().join(uniq("unix-relaunch"));
+    // Keep the socket path short: macOS sun_path caps at 104 bytes and
+    // its per-user $TMPDIR is long, so the full uniq() name (19-digit
+    // nanos) overflows there. PID alone is unique per test process.
+    let dir = std::env::temp_dir().join(format!("ytdp-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let fake_path: PathBuf = dir.join("discord-ipc-0");
+    debug_assert!(
+        fake_path.as_os_str().len() < 100,
+        "unix socket path too long for sun_path: {}",
+        fake_path.display()
+    );
     let prev = std::env::var("XDG_RUNTIME_DIR").ok();
     std::env::set_var("XDG_RUNTIME_DIR", &dir);
 
