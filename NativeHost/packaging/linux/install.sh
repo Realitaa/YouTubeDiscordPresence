@@ -5,8 +5,10 @@
 #   ./install.sh [path-to-binary]
 #
 # Default binary: ../../target/release/youtubediscordpresence-host relative
-# to this script (i.e. run `cargo build --release` in NativeHost/ first,
-# or pass an explicit prebuilt binary path).
+# to this script when run from a source checkout (i.e. run
+# `cargo build --release` in NativeHost/ first). In the distribution
+# ZIP the binary sits next to this script instead; both layouts are
+# searched. Or pass an explicit prebuilt binary path.
 #
 # Installs:
 #   binary   ~/.local/lib/youtubediscordpresence/youtubediscordpresence-host
@@ -19,7 +21,15 @@
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-SRC=${1:-"$SCRIPT_DIR/../../target/release/youtubediscordpresence-host"}
+SRC=${1:-}
+if [ -z "$SRC" ]; then
+  for cand in "$SCRIPT_DIR/../../target/release/youtubediscordpresence-host" \
+              "$SCRIPT_DIR/youtubediscordpresence-host" \
+              "$SCRIPT_DIR/../target/release/youtubediscordpresence-host"; do
+    if [ -f "$cand" ]; then SRC=$cand; break; fi
+  done
+  SRC=${SRC:-"$SCRIPT_DIR/../../target/release/youtubediscordpresence-host"}
+fi
 
 HOST_NAME="com.ytdp.discord.presence"
 APP_LIB_DIR="$HOME/.local/lib/youtubediscordpresence"

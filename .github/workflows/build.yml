@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
 
     steps:
@@ -87,14 +87,15 @@ jobs:
         run: |
           set -e
           PKG="YouTubeDiscordPresence-Linux-x64"
-          # Layout mirrors the repo (packaging/ scripts + target/release/)
-          # because install.sh resolves the binary as ../target/release/
-          # relative to itself and make-manifest.sh next to itself.
-          mkdir -p "$PKG/packaging" "$PKG/target/release"
-          cp NativeHost/packaging/linux/install.sh NativeHost/packaging/linux/uninstall.sh NativeHost/packaging/linux/make-manifest.sh "$PKG/packaging/"
-          cp NativeHost/target/release/youtubediscordpresence-host "$PKG/target/release/"
+          # Flat layout: scripts and binary at the package root so users
+          # do not dig through subfolders after extracting. install.sh
+          # finds the binary next to itself (distribution layout) as
+          # well as in ../../target/release/ (source-checkout layout).
+          mkdir -p "$PKG"
+          cp NativeHost/packaging/linux/install.sh NativeHost/packaging/linux/uninstall.sh NativeHost/packaging/linux/make-manifest.sh "$PKG/"
+          cp NativeHost/target/release/youtubediscordpresence-host "$PKG/"
           cp NativeHost/README.md "$PKG/"
-          chmod +x "$PKG/packaging/install.sh" "$PKG/packaging/uninstall.sh" "$PKG/packaging/make-manifest.sh" "$PKG/target/release/youtubediscordpresence-host"
+          chmod +x "$PKG/install.sh" "$PKG/uninstall.sh" "$PKG/make-manifest.sh" "$PKG/youtubediscordpresence-host"
           # No ZIP created here: upload-artifact archives the folder.
 
       - name: Upload Linux artifact
