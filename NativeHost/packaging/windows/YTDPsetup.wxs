@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  YouTubeDiscordPresence Windows installer (WiX Toolset v4+).
+
+  Migration of the historical Visual Studio Installer Project
+  (Host/YTDPsetup/YTDPsetup.vdproj, commit 176eadc) from the Node.js
+  host (YTDPwin.exe) to the Rust native host
+  (youtubediscordpresence-host.exe).
+
+  Preserved from the historical installer:
+    * MSI format and the same UpgradeCode, so MSI major-upgrade
+      semantics identify this as the same product line.
+    * Host name com.ytdp.discord.presence, production extension IDs.
+    * Two manifests installed next to the executable; manifest `path`
+      is relative to the manifest directory, exactly as the historical
+      "path": "YTDPwin.exe" worked.
+
+  Deliberate changes:
+    * .vdproj (deprecated, requires Visual Studio) -> WiX .wxs, buildable
+      from a Windows runner with the WiX CLI.
+    * Scope per-machine/HKLM + C:\Program Files -> per-user/HKCU +
+      %LocalAppData%. No administrator rights needed. Consequence: an
+      old per-machine installation is NOT detected as an upgrade by this
+      per-user package; uninstall the old MSI first (see README.md).
+    * Registry values now use WiX defaults, which remove them on
+      uninstall (historical .vdproj had DeleteAtUninstall=FALSE).
+    * Binary name is the Rust binary name, not YTDPwin.exe.
+    * No .NET Framework bootstrapper prerequisite: the Rust binary does
+      not depend on it.
+
+  Build (Windows, from this directory, after building the host in
+  release mode in NativeHost/):
+      dotnet tool install (global) wix
+      wix build YTDPsetup.wxs output YTDPsetup.msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wix">
+
+  <!--
+    ProductVersion here is the MSI package version only. It is NOT the
+    Native Host protocol version: the host reports 1.7.0 (Cargo.toml
+    version, NATIVE_VERSION in src/app.rs, REQUIRED_NATIVE_VERSION in
+    the extension) and must stay at 1.7.0. This package version is
+    bumped (1.7.1) solely so Windows Installer MajorUpgrade recognizes
+    it as newer than the historical 1.7.0 NodeHost package. Do not
+    auto-synchronize the two versions.
+  -->
+  <Package Name="YouTubeDiscordPresence"
+           Manufacturer="YTDP Team"
+           Version="1.7.1"
+           UpgradeCode="E382DBD1-8EDE-47B6-A376-403178519F67"
+           Scope="perUser"
+           Platform="x64"
+           Language="1033">
+
+    <Property Id="ARPCONTACT" Value="YTDP Team" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/XFG16/YouTubeDiscordPresence" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/XFG16/YouTubeDiscordPresence" />
+
+    <!-- Same product line: remove previous versions on major upgrade.
+         Works for earlier per-user Rust installs (same scope). It does
+         NOT remove a historical per-machine install; see legacy
+         detection below. -->
+    <MajorUpgrade Schedule="afterInstallValidate"
+                  DowngradeErrorMessage="A newer version of YouTubeDiscordPresence is already installed." />
+
+    <!--
+      Legacy (per-machine NodeHost) detection using native MSI
+      RegistrySearch (Property parent, RegistrySearch child), one
+      property per registry location, no custom actions and no
+      automatic HKLM deletion. Both the 64-bit and 32-bit registry
+      views are searched (Bitness) for the uninstall entries and for
+      the HKLM Native Messaging registrations, because the historical
+      package may have written either view.
+
+      Any hit sets its property; the Launch condition below then stops
+      installation. Standard MSI numbering runs LaunchConditions (100)
+      before AppSearch (400), so both sequences below explicitly
+      reschedule LaunchConditions to after AppSearch. The Execute
+      sequence entry is what makes this hold for silent installs,
+      which skip the UI sequence entirely.
+    -->
+    <Property Id="YTDP_LEGACY_PRODUCT64">
+      <RegistrySearch Root="HKLM"
+                      Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{A8DD88AC-C5B2-4FF5-893B-D24EE9CE7079}"
+                      Name="DisplayName"
+                      Type="raw"
+                      Bitness="always64" />
+    </Property>
+    <Property Id="YTDP_LEGACY_PRODUCT32">
+      <RegistrySearch Root="HKLM"
+                      Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{A8DD88AC-C5B2-4FF5-893B-D24EE9CE7079}"
+                      Name="DisplayName"
+                      Type="raw"
+                      Bitness="always32" />
+    </Property>
+    <Property Id="YTDP_LEGACY_CHROME64">
+      <RegistrySearch Root="HKLM"
+                      Key="SOFTWARE\Google\Chrome\NativeMessagingHosts\com.ytdp.discord.presence"
+                      Name=""
+                      Type="raw"
+                      Bitness="always64" />
+    </Property>
+    <Property Id="YTDP_LEGACY_CHROME32">
+      <RegistrySearch Root="HKLM"
+                      Key="SOFTWARE\Google\Chrome\NativeMessagingHosts\com.ytdp.discord.presence"
+                      Name=""
+                      Type="raw"
+                      Bitness="always32" />
+    </Property>
+    <Property Id="YTDP_LEGACY_FIREFOX64">
+      <RegistrySearch Root="HKLM"
+                      Key="SOFTWARE\Mozilla\NativeMessagingHosts\com.ytdp.discord.presence"
+                      Name=""
+                      Type="raw"
+                      Bitness="always64" />
+    </Property>
+    <Property Id="YTDP_LEGACY_FIREFOX32">
+      <RegistrySearch Root="HKLM"
+                      Key="SOFTWARE\Mozilla\NativeMessagingHosts\com.ytdp.discord.presence"
+                      Name=""
+                      Type="raw"
+                      Bitness="always32" />
+    </Property>
+
+    <Launch Condition="NOT (YTDP_LEGACY_PRODUCT64 OR YTDP_LEGACY_PRODUCT32 OR YTDP_LEGACY_CHROME64 OR YTDP_LEGACY_CHROME32 OR YTDP_LEGACY_FIREFOX64 OR YTDP_LEGACY_FIREFOX32)"
+            Message="An older per-machine YouTubeDiscordPresence (NodeHost) installation or registration was found on this computer. 1) If it is still listed, uninstall YouTubeDiscordPresence in Windows Settings (Apps), then run this installer again. 2) If it is already gone from Settings, its HKLM registration was left behind: delete only these two keys with regedit as administrator, then re-run: HKEY_LOCAL_MACHINE\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.ytdp.discord.presence and HKEY_LOCAL_MACHINE\SOFTWARE\Mozilla\NativeMessagingHosts\com.ytdp.discord.presence. Nothing was installed." />
+
+    <!-- Sequencing: standard MSI numbering places LaunchConditions
+         (100) before AppSearch (400). Move LaunchConditions after
+         AppSearch in both sequences so the registry searches populate
+         the properties first. AppSearch itself is scheduled by WiX
+         in both sequences whenever RegistrySearch elements exist, so
+         only the LaunchConditions position is overridden here -
+         declaring AppSearch again would duplicate it. The Execute
+         sequence entry covers silent (/quiet) installs. -->
+    <InstallUISequence>
+      <LaunchConditions After="AppSearch" />
+    </InstallUISequence>
+    <InstallExecuteSequence>
+      <LaunchConditions After="AppSearch" />
+    </InstallExecuteSequence>
+
+    <Media Id="1" CabinetTemplate="yatdp.cab" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="APPLICATIONFOLDER" Name="YouTubeDiscordPresence">
+
+        <Component Id="cmpRustHost" Guid="9B3E6C21-5F4A-4D8E-9C2B-3A7F1E6D5C4B">
+          <File Id="youtubediscordpresence-host.exe"
+                Source="..\..\target\release\youtubediscordpresence-host.exe"
+                KeyPath="yes" />
+        </Component>
+
+        <Component Id="cmpChromeManifest" Guid="7C2A5B84-1E6D-4F3A-8B5C-9D4E2F7A6B5C">
+          <File Id="main.json"
+                Source="main.json"
+                KeyPath="yes" />
+          <RegistryValue Root="HKCU"
+                         Key="Software\Google\Chrome\NativeMessagingHosts\com.ytdp.discord.presence"
+                         Name=""
+                         Type="string"
+                         Value="[APPLICATIONFOLDER]main.json" />
+        </Component>
+
+        <Component Id="cmpFirefoxManifest" Guid="4D8F1E73-6B2C-4A9D-9E5F-1C7B3A8D6E5F">
+          <File Id="main-firefox.json"
+                Source="main-firefox.json"
+                KeyPath="yes" />
+          <RegistryValue Root="HKCU"
+                         Key="Software\Mozilla\NativeMessagingHosts\com.ytdp.discord.presence"
+                         Name=""
+                         Type="string"
+                         Value="[APPLICATIONFOLDER]main-firefox.json" />
+        </Component>
+
+      </Directory>
+    </StandardDirectory>
+
+  </Package>
+</Wix>

@@ -1,4 +1,4 @@
-name: Windows Build
+name: Build Installers
 
 on:
   workflow_dispatch:
@@ -32,8 +32,141 @@ jobs:
         working-directory: NativeHost
         run: cargo build --release
 
-      - name: Upload executable
+      - name: Package Windows distribution (patcher)
+        shell: pwsh
+        run: |
+          $pkg = "YouTubeDiscordPresence-Windows-x64"
+          New-Item -ItemType Directory -Force -Path $pkg | Out-Null
+          Copy-Item NativeHost\packaging\windows-patch\ApplyPatch.bat,
+                    NativeHost\packaging\windows-patch\ApplyPatch.ps1,
+                    NativeHost\packaging\windows-patch\Rollback.bat,
+                    NativeHost\packaging\windows-patch\Rollback.ps1,
+                    NativeHost\packaging\windows-patch\README.txt -Destination $pkg
+          # The patcher replaces the upstream YTDPwin.exe in place; ship the
+          # Rust binary under that exact name next to the patcher scripts.
+          Copy-Item NativeHost\target\release\youtubediscordpresence-host.exe -Destination "$pkg\YTDPwin.exe"
+          # No ZIP is created here: upload-artifact archives the folder
+          # itself, so downloading the artifact yields the files directly
+          # instead of a ZIP inside a ZIP.
+
+      - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: youtubediscordpresence-windows-x64
-          path: NativeHost/target/release/youtubediscordpresence-host.exe
+          name: YouTubeDiscordPresence-Windows-x64
+          path: YouTubeDiscordPresence-Windows-x64
+
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        working-directory: NativeHost
+        run: cargo fmt --check
+
+      - name: Run tests (incl. Unix IPC lifecycle)
+        working-directory: NativeHost
+        run: cargo test
+
+      - name: Lint
+        working-directory: NativeHost
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build Linux x86_64
+        working-directory: NativeHost
+        run: cargo build --release
+
+      - name: Package Linux distribution
+        run: |
+          set -e
+          PKG="YouTubeDiscordPresence-Linux-x64"
+          # Layout mirrors the repo (packaging/ scripts + target/release/)
+          # because install.sh resolves the binary as ../target/release/
+          # relative to itself and make-manifest.sh next to itself.
+          mkdir -p "$PKG/packaging" "$PKG/target/release"
+          cp NativeHost/packaging/linux/install.sh NativeHost/packaging/linux/uninstall.sh NativeHost/packaging/linux/make-manifest.sh "$PKG/packaging/"
+          cp NativeHost/target/release/youtubediscordpresence-host "$PKG/target/release/"
+          cp NativeHost/README.md "$PKG/"
+          chmod +x "$PKG/packaging/install.sh" "$PKG/packaging/uninstall.sh" "$PKG/packaging/make-manifest.sh" "$PKG/target/release/youtubediscordpresence-host"
+          # No ZIP created here: upload-artifact archives the folder.
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YouTubeDiscordPresence-Linux-x64
+          path: YouTubeDiscordPresence-Linux-x64
+
+  build-macos:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Check formatting
+        working-directory: NativeHost
+        run: cargo fmt --check
+
+      - name: Run tests (native arch)
+        working-directory: NativeHost
+        run: cargo test
+
+      - name: Lint
+        working-directory: NativeHost
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build macOS arm64
+        working-directory: NativeHost
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Build macOS x86_64 (cross from arm64 runner)
+        working-directory: NativeHost
+        run: cargo build --release --target x86_64-apple-darwin
+
+      - name: Package macOS arm64 distribution
+        run: |
+          set -e
+          PKG="YouTubeDiscordPresence-macOS-arm64"
+          mkdir -p "$PKG/macos"
+          cp -R NativeHost/packaging/macos/. "$PKG/macos/"
+          mkdir -p "$PKG/linux" && cp NativeHost/packaging/linux/make-manifest.sh "$PKG/linux/"
+          cp NativeHost/target/aarch64-apple-darwin/release/youtubediscordpresence-host "$PKG/macos/"
+          chmod +x "$PKG/macos/Install.command" "$PKG/macos/Uninstall.command" "$PKG/macos/install.sh" "$PKG/macos/uninstall.sh" "$PKG/macos/youtubediscordpresence-host"
+          # No ZIP created here: upload-artifact archives the folder
+          # (ditto compression no longer needed; executable bits are
+          # preserved by upload-artifact for the files inside).
+
+      - name: Package macOS x86_64 distribution
+        run: |
+          set -e
+          PKG="YouTubeDiscordPresence-macOS-x64"
+          mkdir -p "$PKG/macos"
+          cp -R NativeHost/packaging/macos/. "$PKG/macos/"
+          mkdir -p "$PKG/linux" && cp NativeHost/packaging/linux/make-manifest.sh "$PKG/linux/"
+          cp NativeHost/target/x86_64-apple-darwin/release/youtubediscordpresence-host "$PKG/macos/"
+          chmod +x "$PKG/macos/Install.command" "$PKG/macos/Uninstall.command" "$PKG/macos/install.sh" "$PKG/macos/uninstall.sh" "$PKG/macos/youtubediscordpresence-host"
+
+      - name: Upload macOS arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YouTubeDiscordPresence-macOS-arm64
+          path: YouTubeDiscordPresence-macOS-arm64
+
+      - name: Upload macOS x86_64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YouTubeDiscordPresence-macOS-x64
+          path: YouTubeDiscordPresence-macOS-x64

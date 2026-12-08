@@ -53,7 +53,39 @@ The browser finds the host through a small JSON manifest. Point
 
 ### Linux
 
-Chrome (user-level):
+Recommended (per-user installer, no sudo):
+
+```sh
+cd NativeHost
+cargo build --release
+sh packaging/linux/install.sh
+```
+
+This installs the binary to
+`~/.local/lib/youtubediscordpresence/youtubediscordpresence-host`,
+generates Native Messaging manifests with that absolute path, and
+registers the host with every detected browser:
+
+- Chrome: `~/.config/google-chrome/NativeMessagingHosts/com.ytdp.discord.presence.json`
+  (`allowed_origins`, production Web Store id)
+- Chromium: `~/.config/chromium/NativeMessagingHosts/...`
+- Brave: `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/...`
+- Firefox: `~/.mozilla/native-messaging-hosts/...`
+  (`allowed_extensions`: `@youtubediscordpresence`)
+
+Restart the browser (or reload the extension) afterwards.
+Re-running `install.sh` upgrades the binary in place. If a manifest
+already existed (e.g. hand-written), its extra allowed
+origins/extensions are preserved — only its `path` is updated.
+
+Uninstall (removes only what the installer created; a hand-edited
+manifest pointing at a different binary is left in place):
+
+```sh
+sh packaging/linux/uninstall.sh
+```
+
+Manual equivalent (user-level Chrome):
 
 ```sh
 mkdir -p ~/.config/google-chrome/NativeMessagingHosts
