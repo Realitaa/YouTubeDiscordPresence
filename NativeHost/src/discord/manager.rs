@@ -83,7 +83,10 @@ impl PresenceManager {
     fn discover_and_connect(&mut self, log_summary: bool) -> Vec<(u8, Result<(), String>)> {
         self.last_discovery = Instant::now();
         let discovered: Vec<DiscoveredPipe> = IpcConnection::discover_pipes();
-        let known: HashSet<String> = self.endpoints.iter().map(|e| e.path.clone()).collect();
+        // Only *connected* endpoints count as known. A clientless
+        // endpoint (reconnect failed) must not shadow its path forever:
+        // discovery has to be able to retry it once Discord returns.
+        let known = Self::known_connected_paths(&self.endpoints);
 
         let mut results = Vec::new();
         for pipe in &discovered {
@@ -133,6 +136,23 @@ impl PresenceManager {
         self.endpoints.iter().filter(|e| e.is_connected()).count()
     }
 
+    /// Paths with a live connection. Clientless endpoints are excluded
+    /// so rediscovery retries them instead of treating them as known.
+    fn known_connected_paths(endpoints: &[Endpoint]) -> HashSet<String> {
+        endpoints
+            .iter()
+            .filter(|e| e.is_connected())
+            .map(|e| e.path.clone())
+            .collect()
+    }
+
+    /// Drop endpoints whose client was lost (failed reconnect). They
+    /// carry no connection worth keeping; removing them lets the next
+    /// discovery pass recreate the endpoint if Discord is back.
+    fn prune_disconnected(&mut self) {
+        self.endpoints.retain(|e| e.is_connected());
+    }
+
     /// Fan an activity out to every endpoint. On a per-endpoint connection
     /// failure, try PresenceForge's reconnect once and replay (mirrors
     /// single retry layer). Returns per-endpoint errors.
@@ -168,12 +188,13 @@ impl PresenceManager {
                     Err(e) => {
                         eprintln!("[ytdp-host] pipe {pipe} ({path}) reconnect failed: {e}");
                         errors.push((pipe, format!("{first}; reconnect: {e}")));
-                        // client stays dropped = endpoint disconnected;
-                        // a later rediscovery creates a fresh endpoint.
+                        // Client stays dropped: endpoint is disconnected
+                        // and pruned below, so later discovery retries it.
                     }
                 },
             }
         }
+        self.prune_disconnected();
         errors
     }
 
@@ -282,5 +303,204 @@ mod tests {
     fn error_formatting_matches_nodehost() {
         let errs = vec![(0u8, "boom".to_string()), (2u8, "bam".to_string())];
         assert_eq!(format_errors(&errs), "Pipe 0: boom; Pipe 2: bam");
+    }
+
+    #[test]
+    fn known_paths_exclude_clientless_endpoints() {
+        // Regression: an endpoint whose reconnect failed stays in the
+        // vec with client=None. If discovery treated its path as known,
+        // the path would never be retried after Discord returns.
+        let endpoints = vec![Endpoint::new("/run/user/1000/discord-ipc-0".into(), 0)];
+        assert!(PresenceManager::known_connected_paths(&endpoints).is_empty());
+    }
+
+    #[test]
+    fn prune_disconnected_removes_clientless_endpoints() {
+        let mut manager = PresenceManager::new();
+        manager
+            .endpoints
+            .push(Endpoint::new("/tmp/discord-ipc-0".into(), 0));
+        manager
+            .endpoints
+            .push(Endpoint::new("/tmp/discord-ipc-1".into(), 1));
+        manager.prune_disconnected();
+        assert!(manager.endpoints.is_empty());
+        // Idempotent: pruning an empty manager is a no-op.
+        manager.prune_disconnected();
+        assert!(manager.endpoints.is_empty());
+    }
+
+    // --- fake Discord IPC server for lifecycle tests ---
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct FakeDiscord {
+        path: PathBuf,
+        stop: Arc<AtomicBool>,
+        streams: Arc<Mutex<Vec<UnixStream>>>,
+        accept_thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeDiscord {
+        fn start(path: PathBuf) -> Self {
+            let _ = std::fs::remove_file(&path);
+            let listener = UnixListener::bind(&path).expect("bind fake discord socket");
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking listener");
+            let stop = Arc::new(AtomicBool::new(false));
+            let streams: Arc<Mutex<Vec<UnixStream>>> = Arc::new(Mutex::new(Vec::new()));
+            let thread_stop = stop.clone();
+            let thread_streams = streams.clone();
+            let accept_thread = std::thread::spawn(move || {
+                while !thread_stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if let Ok(clone) = stream.try_clone() {
+                                thread_streams.lock().unwrap().push(clone);
+                            }
+                            std::thread::spawn(move || handle_conn(stream));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                path,
+                stop,
+                streams,
+                accept_thread: Some(accept_thread),
+            }
+        }
+
+        fn stop(mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            for s in self.streams.lock().unwrap().iter() {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+            if let Some(t) = self.accept_thread.take() {
+                let _ = t.join();
+            }
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    fn handle_conn(mut stream: UnixStream) {
+        let mut header = [0u8; 8];
+        loop {
+            if stream.read_exact(&mut header).is_err() {
+                return;
+            }
+            let opcode = u32::from_le_bytes(header[0..4].try_into().unwrap());
+            let len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+            let mut body = vec![0u8; len];
+            if stream.read_exact(&mut body).is_err() {
+                return;
+            }
+            let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let reply: Value = if opcode == 0 {
+                json!({"cmd": "DISPATCH", "data": {"v": 1, "config": {}, "user": {"id": "1", "username": "fake"}}, "evt": "READY", "nonce": null})
+            } else {
+                let nonce = payload.get("nonce").cloned().unwrap_or(Value::Null);
+                json!({"cmd": "SET_ACTIVITY", "data": {}, "evt": null, "nonce": nonce})
+            };
+            let raw = serde_json::to_vec(&reply).unwrap();
+            let mut out = Vec::new();
+            out.extend_from_slice(&1u32.to_le_bytes());
+            out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            out.extend_from_slice(&raw);
+            if stream.write_all(&out).is_err() {
+                return;
+            }
+        }
+    }
+
+    fn fake_count(manager: &PresenceManager, path: &str) -> usize {
+        manager.endpoints.iter().filter(|e| e.path == path).count()
+    }
+
+    #[test]
+    fn lifecycle_recovers_after_discord_restart_without_manager_restart() {
+        // Full regression for the zombie-endpoint bug: connect, kill the
+        // server, fan out (reconnect fails), then bring the server back
+        // and require rediscovery + successful updates on the *same*
+        // manager, with no duplicate endpoints for the fake path.
+        let uniq = format!(
+            "ytdp-fake-{ }-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(uniq);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_path = dir.join("discord-ipc-0");
+        let fake_path_str = fake_path.to_string_lossy().into_owned();
+        let prev_runtime = std::env::var("XDG_RUNTIME_DIR").ok();
+        std::env::set_var("XDG_RUNTIME_DIR", &dir);
+
+        let activity = Activity {
+            details: Some("lifecycle".into()),
+            ..Default::default()
+        };
+
+        // Phase 1: Discord up, host connects to the fake endpoint.
+        let server = FakeDiscord::start(fake_path.clone());
+        let mut manager = PresenceManager::new();
+        let mut endpoint = Endpoint::new(fake_path_str.clone(), 0);
+        endpoint
+            .connect(AppKind::YouTube.app_id())
+            .expect("connect fake");
+        manager.endpoints.push(endpoint);
+        assert!(manager.update(&activity).is_ok());
+        assert_eq!(fake_count(&manager, &fake_path_str), 1);
+        assert!(manager
+            .endpoints
+            .iter()
+            .find(|e| e.path == fake_path_str)
+            .unwrap()
+            .is_connected());
+
+        // Phase 2: rediscovery must not recreate or duplicate the live endpoint.
+        manager.discover_and_connect(false);
+        assert_eq!(fake_count(&manager, &fake_path_str), 1);
+
+        // Phase 3: Discord dies. Fan-out fails reconnect; the endpoint
+        // must be pruned, not kept forever as a clientless zombie.
+        server.stop();
+        let _ = manager.update(&activity);
+        assert_eq!(
+            fake_count(&manager, &fake_path_str),
+            0,
+            "clientless endpoint must be pruned after failed reconnect"
+        );
+
+        // Phase 4: Discord returns on the same socket path. The same
+        // manager must rediscover and reconnect without a restart.
+        let server = FakeDiscord::start(fake_path.clone());
+        manager.discover_and_connect(false);
+        assert_eq!(fake_count(&manager, &fake_path_str), 1);
+        assert!(manager.update(&activity).is_ok());
+        manager.clear();
+        let ep = manager
+            .endpoints
+            .iter()
+            .find(|e| e.path == fake_path_str)
+            .expect("fake endpoint after recovery");
+        assert!(ep.is_connected(), "endpoint connected after recovery");
+        server.stop();
+
+        match prev_runtime {
+            Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+            None => std::env::remove_var("XDG_RUNTIME_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
