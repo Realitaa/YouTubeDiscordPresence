@@ -30,6 +30,10 @@ pub const NATIVE_VERSION: &str = "1.7.0";
 /// Handle one incoming message. Returns false only if writing the reply
 /// failed (host stdout broken -> nothing more can be delivered).
 pub fn dispatch(message: &Value, manager: &mut PresenceManager, stdout: &mut impl Write) -> bool {
+    // Collect background discovery/connect results at every message
+    // boundary. This is non-blocking: it never waits on a pipe open.
+    // Newly connected endpoints get the last activity replayed here.
+    manager.poll_background();
     let presence = message.get("presenceData");
 
     // Idle / clear — checked first.
@@ -99,8 +103,11 @@ fn handle_update(
             Ok(()) => {}
             Err(e) => {
                 let _ = reply(stdout, &error_message("PRESENCE_UPDATING_ERROR", Some(&e)));
-                // Clear presence after a total update failure.
-                manager.clear();
+                // Deliberately do NOT clear the replay baseline here:
+                // `update` already stored this activity, and the next
+                // successful connect (Discord relaunch) replays it.
+                // Clearing would turn a transient Discord outage into
+                // a presence that never returns.
             }
         },
     }

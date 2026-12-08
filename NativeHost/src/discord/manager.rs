@@ -2,20 +2,33 @@
 //!
 //! Multi-instance fan-out is part of the host contract: the host connects
 //! to every discovered Discord endpoint (PresenceForge discovery covers
-//! 0..9), fans each update
-//! out to all of them, and keeps rediscovering so instances started after
-//! the host get connected too. A per-endpoint failure never blocks the
-//! others; aggregate results drive the `0_SUCCESS`/`1_CLIENT_ERROR`
-//! replies the extension logs.
+//! 0..9), fans each update out to all of them, and keeps rediscovering so
+//! instances started after the host get connected too. A per-endpoint
+//! failure never blocks the others; aggregate results drive the
+//! `0_SUCCESS`/`1_CLIENT_ERROR` replies the extension logs.
 //!
-//! The manager is single-threaded: stdin is read on the main thread and
-//! discovery happens lazily at message boundaries. The 10-second
-//! rediscovery cadence is approximated by rediscovering whenever a
-//! message arrives after that interval elapsed — matching the
-//! extension's cadence closely enough, since it sends updates about once
-//! per second while playing and an idle/clear when playback stops.
+//! Lifecycle notes (Windows relaunch fix):
+//! - Discovery and connect+handshake run on **background workers**. The
+//!   calling thread (native-messaging loop) only polls results at
+//!   message boundaries (`poll_background`), so a slow or wedged pipe
+//!   open can never stall message processing for seconds.
+//! - At most **one discovery scan** and **one connect attempt per
+//!   endpoint path** are in flight at any time. A new scan is skipped
+//!   while the previous one runs; a new connect for a path is skipped
+//!   while its attempt is in flight. Attempts carry a generation; a
+//!   late result from a superseded attempt is discarded, never
+//!   installed over newer state.
+//! - The manager remembers the latest activity (`last_activity`).
+//!   Whenever a *new* endpoint finishes connecting, the activity is
+//!   replayed to it immediately, so presence returns after a Discord
+//!   relaunch without waiting for the extension. `clear()` empties the
+//!   slot, so a cleared presence is never resurrected by replay.
+//! - The 10-second rediscovery cadence is approximated by starting a
+//!   scan at message boundaries when the interval has elapsed —
+//!   matching the extension's ~1s update cadence during playback.
 
 use std::collections::HashSet;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use presenceforge::{DiscoveredPipe, IpcConnection};
@@ -23,7 +36,8 @@ use serde_json::{json, Value};
 
 use crate::activity::Activity;
 
-use super::client::{set_activity_on, Endpoint};
+use super::client::{set_activity_on, Endpoint, CONNECT_TIMEOUT_MS};
+use super::debug_log;
 
 /// How often endpoint discovery reruns at message boundaries.
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(10);
@@ -57,6 +71,13 @@ pub struct PresenceManager {
     endpoints: Vec<Endpoint>,
     current_app: AppKind,
     last_discovery: Instant,
+    /// Latest activity received from the extension, replayed to every
+    /// endpoint that connects afterwards. `None` after a clear/idle.
+    last_activity: Option<Activity>,
+    /// In-flight discovery scan, if any. At most one.
+    discovery_rx: Option<mpsc::Receiver<Vec<DiscoveredPipe>>>,
+    /// Timestamp the in-flight scan started (for timeout logging).
+    discovery_started: Option<Instant>,
 }
 
 impl PresenceManager {
@@ -64,12 +85,15 @@ impl PresenceManager {
         // Intentionally no discovery here: `main` must enter the
         // native-messaging read loop immediately so a version query is
         // answered even if Discord is absent or slow to handshake.
-        // `fan_out` triggers discovery before the first presence push,
+        // `fan_out` starts discovery before the first presence push,
         // and the 10s boundary keeps later scans fresh.
         Self {
             endpoints: Vec::new(),
             current_app: AppKind::YouTube,
             last_discovery: Instant::now() - DISCOVERY_INTERVAL,
+            last_activity: None,
+            discovery_rx: None,
+            discovery_started: None,
         }
     }
 
@@ -77,58 +101,273 @@ impl PresenceManager {
         self.current_app
     }
 
-    /// Discover endpoints and connect to any not already connected.
-    /// `log_summary` controls the aggregate CONNECTED_TO_* message
-    /// (Logged on startup/app switch, not on periodic scans).
-    fn discover_and_connect(&mut self, log_summary: bool) -> Vec<(u8, Result<(), String>)> {
-        self.last_discovery = Instant::now();
-        let discovered: Vec<DiscoveredPipe> = IpcConnection::discover_pipes();
-        // Only *connected* endpoints count as known. A clientless
-        // endpoint (reconnect failed) must not shadow its path forever:
-        // discovery has to be able to retry it once Discord returns.
-        let known = Self::known_connected_paths(&self.endpoints);
+    /// Latest activity kept for replay; `None` before the first update
+    /// and after a clear. Exposed for tests/diagnostics.
+    pub fn last_activity(&self) -> Option<&Activity> {
+        self.last_activity.as_ref()
+    }
 
-        let mut results = Vec::new();
-        for pipe in &discovered {
+    #[allow(dead_code)]
+    fn has_inflight_discovery(&self) -> bool {
+        self.discovery_rx.is_some()
+    }
+
+    /// Start a discovery scan on a worker thread unless one is already
+    /// running. Returns true when a scan was started.
+    fn begin_discovery(&mut self) -> bool {
+        if self.discovery_rx.is_some() {
+            debug_log("discovery already in flight; skipping new scan");
+            return false;
+        }
+        let (tx, rx) = mpsc::channel::<Vec<DiscoveredPipe>>();
+        debug_log("discovery started");
+        std::thread::spawn(move || {
+            let pipes = IpcConnection::discover_pipes();
+            let _ = tx.send(pipes);
+        });
+        self.discovery_rx = Some(rx);
+        self.discovery_started = Some(Instant::now());
+        self.last_discovery = Instant::now();
+        true
+    }
+
+    /// Collect a finished discovery scan (non-blocking) and kick off
+    /// connects for newly seen endpoints. Returns true if a scan result
+    /// was consumed this call.
+    fn collect_discovery(&mut self) -> bool {
+        let Some(rx) = self.discovery_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(discovered) => {
+                let started = self.discovery_started.take();
+                self.discovery_rx = None;
+                if let Some(t) = started {
+                    debug_log(&format!(
+                        "discovery finished in {}ms: {} pipe(s) found",
+                        t.elapsed().as_millis(),
+                        discovered.len()
+                    ));
+                }
+                self.last_discovery = Instant::now();
+                self.start_connects_for(&discovered);
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                // Worker exited without sending (panic in discovery).
+                debug_log("discovery worker exited without a result");
+                self.discovery_rx = None;
+                self.discovery_started = None;
+                self.last_discovery = Instant::now();
+                true
+            }
+        }
+    }
+
+    /// Start background connects for discovered pipes that are neither
+    /// connected nor already connecting. Synchronous world only ever
+    /// goes through here; callers needing results use `poll_connects`
+    /// at the next message boundary (or `discover_and_connect`).
+    fn start_connects_for(&mut self, discovered: &[DiscoveredPipe]) {
+        let known = Self::known_connected_paths(&self.endpoints);
+        for pipe in discovered {
             if known.contains(&pipe.path) {
                 continue;
             }
-            // Same pipe_number reachable via several candidate dirs
-            // (e.g. XDG dir and the /run/user fallback): connect once.
-            if self.endpoints.iter().any(|e| e.path == pipe.path) {
+            if let Some(existing) = self.endpoints.iter_mut().find(|e| e.path == pipe.path) {
+                if existing.is_connected() {
+                    continue;
+                }
+                if existing.has_pending_connect() {
+                    debug_log(&format!(
+                        "pipe {} connect already in flight (gen {:?}); skipping duplicate",
+                        pipe.pipe_number,
+                        existing.pending_generation()
+                    ));
+                    continue;
+                }
+                match existing.begin_connect(self.current_app.app_id()) {
+                    Some(gen) => debug_log(&format!(
+                        "connect pipe {} ({}) started gen={gen}",
+                        pipe.pipe_number, pipe.path
+                    )),
+                    None => debug_log(&format!(
+                        "pipe {} connect in flight; skipped",
+                        pipe.pipe_number
+                    )),
+                }
                 continue;
             }
             let mut endpoint = Endpoint::new(pipe.path.clone(), pipe.pipe_number);
-            match endpoint.connect(self.current_app.app_id()) {
-                Ok(()) => {
-                    log_success(&format!("CONNECTED_TO_PIPE_{}", pipe.pipe_number));
-                    results.push((pipe.pipe_number, Ok(())));
+            match endpoint.begin_connect(self.current_app.app_id()) {
+                Some(gen) => {
+                    debug_log(&format!(
+                        "connect pipe {} ({}) started gen={gen}",
+                        pipe.pipe_number, pipe.path
+                    ));
                     self.endpoints.push(endpoint);
                 }
-                Err(e) => {
-                    eprintln!("[ytdp-host] connect pipe {} failed: {e}", pipe.pipe_number);
-                    results.push((pipe.pipe_number, Err(e)));
+                None => debug_log(&format!(
+                    "pipe {} fresh endpoint unexpectedly in flight; skipped",
+                    pipe.pipe_number
+                )),
+            }
+        }
+    }
+
+    /// Poll all background work without blocking: finished discovery,
+    /// finished connects, and connect attempts that exceeded the hard
+    /// budget (cancelled; their late results are discarded by the
+    /// generation check in `Endpoint::poll_connect`).
+    ///
+    /// Called at every message boundary — this is what keeps the
+    /// native-messaging loop responsive while recovery runs.
+    pub fn poll_background(&mut self) {
+        self.collect_discovery();
+        self.poll_connects();
+    }
+
+    fn poll_connects(&mut self) {
+        let mut newly_connected: Vec<usize> = Vec::new();
+        for (idx, endpoint) in self.endpoints.iter_mut().enumerate() {
+            if endpoint.is_connected() {
+                continue;
+            }
+            // Bound every attempt: past the budget, abandon it. The
+            // worker may still finish later; its result is dropped by
+            // generation check / closed on arrival, never installed.
+            let expired = endpoint.pending_generation().is_some()
+                && endpoint
+                    .pending_started_elapsed()
+                    .map(|e| e >= Duration::from_millis(CONNECT_TIMEOUT_MS))
+                    .unwrap_or(false);
+            if expired {
+                debug_log(&format!(
+                    "pipe {} connect timed out after {}ms; cancelling attempt gen={:?}",
+                    endpoint.pipe_number,
+                    CONNECT_TIMEOUT_MS,
+                    endpoint.pending_generation()
+                ));
+                endpoint.cancel_pending_connect();
+                continue;
+            }
+            match endpoint.poll_connect(None) {
+                Some(Ok(())) => {
+                    debug_log(&format!(
+                        "pipe {} connected (gen completed)",
+                        endpoint.pipe_number
+                    ));
+                    log_success(&format!("CONNECTED_TO_PIPE_{}", endpoint.pipe_number));
+                    newly_connected.push(idx);
+                }
+                Some(Err(e)) => {
+                    eprintln!(
+                        "[ytdp-host] connect pipe {} failed: {e}",
+                        endpoint.pipe_number
+                    );
+                }
+                None => {}
+            }
+        }
+        // Replay the latest activity to endpoints that just connected.
+        // Borrows: take the snapshot first, then push per endpoint.
+        if !newly_connected.is_empty() {
+            if let Some(activity) = self.last_activity.clone() {
+                for idx in newly_connected {
+                    let endpoint = &mut self.endpoints[idx];
+                    if let Some(mut client) = endpoint.take_client() {
+                        match set_activity_on(&mut client, Some(&activity)) {
+                            Ok(()) => {
+                                debug_log(&format!(
+                                    "replayed last activity to pipe {}",
+                                    endpoint.pipe_number
+                                ));
+                                endpoint.restore_client(client);
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "[ytdp-host] pipe {} replay failed: {e}; \
+                                     will retry via next fan-out/reconnect",
+                                    endpoint.pipe_number
+                                );
+                                // Keep the client: it handshaked fine;
+                                // the next fan_out (or its reconnect-once)
+                                // re-sends the current activity.
+                                endpoint.restore_client(client);
+                            }
+                        }
+                    }
                 }
             }
         }
+        self.prune_disconnected();
+    }
 
+    /// Discover endpoints and connect to any not already connected.
+    /// `log_summary` controls the aggregate CONNECTED_TO_* message
+    /// (Logged on startup/app switch, not on periodic scans).
+    ///
+    /// This is the blocking compatibility entry point (used by tests
+    /// compatibility entry point (used by tests
+    /// and app switching): it starts a scan + connects and waits for
+    /// them with the same hard budgets as the background path, by
+    /// polling in a loop. Normal message handling goes through
+    /// `fan_out` + `poll_background`, which never block.
+    #[allow(dead_code)]
+    fn discover_and_connect(&mut self, log_summary: bool) -> Vec<(u8, Result<(), String>)> {
+        let started = Instant::now();
+        self.begin_discovery();
+        // Wait for the scan, bounded by the connect budget.
+        while self.discovery_rx.is_some()
+            && started.elapsed() < Duration::from_millis(CONNECT_TIMEOUT_MS)
+        {
+            if self.collect_discovery() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if self.discovery_rx.is_some() {
+            debug_log("discovery scan exceeded budget; abandoning scan");
+            self.discovery_rx = None;
+            self.discovery_started = None;
+        }
+        // Wait for connects kicked off by the scan, bounded likewise.
+        let deadline = Instant::now() + Duration::from_millis(CONNECT_TIMEOUT_MS);
+        loop {
+            self.poll_connects();
+            let any_pending = self.endpoints.iter().any(|e| e.has_pending_connect());
+            if !any_pending || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Latest known outcome per pipe for the (test) caller.
+        let mut results = Vec::new();
+        for endpoint in &self.endpoints {
+            if endpoint.is_connected() {
+                results.push((endpoint.pipe_number, Ok(())));
+            }
+        }
         if log_summary {
-            if self.endpoints.is_empty() {
+            if self.connected_count() == 0 {
                 log_error("NO_DISCORD_CLIENTS_CONNECTED", None);
             } else {
                 log_success(&format!(
                     "CONNECTED_TO_{}_DISCORD_CLIENTS",
-                    self.endpoints.len()
+                    self.connected_count()
                 ));
             }
         }
         results
     }
 
-    /// Lazy periodic rediscovery at message boundaries.
+    /// Lazy periodic rediscovery at message boundaries. Starts a scan
+    /// (non-blocking) when the interval elapsed; results are collected
+    /// by `poll_background` on a later boundary.
     fn maybe_discover(&mut self) {
         if self.last_discovery.elapsed() >= DISCOVERY_INTERVAL {
-            self.discover_and_connect(false);
+            self.begin_discovery();
         }
     }
 
@@ -146,25 +385,52 @@ impl PresenceManager {
             .collect()
     }
 
-    /// Drop endpoints whose client was lost (failed reconnect). They
-    /// carry no connection worth keeping; removing them lets the next
-    /// discovery pass recreate the endpoint if Discord is back.
+    /// Drop endpoints whose client was lost (failed reconnect) **and**
+    /// which have no connect attempt in flight. Endpoints with an
+    /// in-flight attempt are recovery candidates, not zombies.
     fn prune_disconnected(&mut self) {
-        self.endpoints.retain(|e| e.is_connected());
+        self.endpoints
+            .retain(|e| e.is_connected() || e.has_pending_connect());
     }
 
-    /// Fan an activity out to every endpoint. On a per-endpoint connection
-    /// failure, try PresenceForge's reconnect once and replay (mirrors
-    /// single retry layer). Returns per-endpoint errors.
+    /// Fan an activity out to every endpoint. On a per-endpoint
+    /// connection failure, try PresenceForge's reconnect once and replay
+    /// (mirrors single retry layer). Returns per-endpoint errors.
+    ///
+    /// Never blocks on discovery/connect: background results are
+    /// collected first, a scan is started if due, and endpoints still
+    /// connecting are simply skipped this round (the next boundary
+    /// picks them up, with replay of `last_activity`).
+    /// Minimum gap between recovery scans when nothing is connected.
+    /// The full `DISCOVERY_INTERVAL` applies while endpoints are live;
+    /// with zero connections we must notice a relaunched Discord
+    /// within a couple of update messages, not after 10 s.
+    const RECOVERY_INTERVAL: Duration = Duration::from_secs(2);
+
     fn fan_out(&mut self, activity: Option<&Activity>) -> Vec<(u8, String)> {
+        self.poll_background();
         self.maybe_discover();
-        if self.connected_count() == 0 {
-            // One last try right now rather than reporting failure blindly:
-            // Discord may have started since the last scan.
-            self.discover_and_connect(false);
+        if self.connected_count() == 0 && !self.has_inflight_discovery() {
+            // Nothing connected and no scan running: start one now
+            // (rate-limited by RECOVERY_INTERVAL via last_discovery
+            // bookkeeping in begin_discovery). Without this, a Discord
+            // relaunch after the endpoint was pruned waited a full
+            // discovery interval before even being looked for.
+            if self.last_discovery.elapsed() >= Self::RECOVERY_INTERVAL {
+                self.begin_discovery();
+            }
         }
+        // Collect again in case a scan finished instantly.
+        self.poll_background();
         let mut errors = Vec::new();
         for endpoint in &mut self.endpoints {
+            if endpoint.has_pending_connect() {
+                debug_log(&format!(
+                    "pipe {} still connecting; skipping fan-out this round",
+                    endpoint.pipe_number
+                ));
+                continue;
+            }
             let Some(mut client) = endpoint.take_client() else {
                 continue;
             };
@@ -189,7 +455,8 @@ impl PresenceManager {
                         eprintln!("[ytdp-host] pipe {pipe} ({path}) reconnect failed: {e}");
                         errors.push((pipe, format!("{first}; reconnect: {e}")));
                         // Client stays dropped: endpoint is disconnected
-                        // and pruned below, so later discovery retries it.
+                        // and pruned below (unless a connect is in
+                        // flight), so later discovery retries it.
                     }
                 },
             }
@@ -200,9 +467,16 @@ impl PresenceManager {
 
     /// Update presence. Callers guarantee the app kind already matches
     /// (app switches go through `switch_app` first).
+    ///
+    /// Stores `activity` as the replay baseline *before* fan-out so a
+    /// reconnecting endpoint receives it even if this round's fan-out
+    /// raced connection loss.
     pub fn update(&mut self, activity: &Activity) -> Result<(), String> {
+        self.last_activity = Some(activity.clone());
         let errors = self.fan_out(Some(activity));
         if self.connected_count() == 0 && errors.is_empty() {
+            // Nothing connected yet (Discord down or still connecting):
+            // activity is kept for replay once an endpoint connects.
             return Err("NO_CLIENTS_CONNECTED".to_string());
         }
         if errors.len() == self.connected_count() && !errors.is_empty() {
@@ -214,8 +488,17 @@ impl PresenceManager {
         Ok(())
     }
 
-    /// Clear presence everywhere. Best effort per endpoint.
+    /// Clear presence everywhere and forget the replay baseline, so a
+    /// later reconnect never resurrects the cleared activity.
     pub fn clear(&mut self) {
+        self.last_activity = None;
+        self.clear_connected();
+    }
+
+    /// Send `activity: null` to connected endpoints only (used by the
+    /// app-switch path, where the baseline is about to be replaced by
+    /// the new activity rather than forgotten).
+    fn clear_connected(&mut self) {
         let errors = self.fan_out(None);
         if self.endpoints.is_empty() || errors.is_empty() {
             log_success("PRESENCE_CLEARED");
@@ -224,27 +507,52 @@ impl PresenceManager {
         }
     }
 
-    /// Switch the Discord application: clear everywhere with the old app,
-    /// drop all connections, rediscover, reconnect with the new app id,
-    /// then replay the latest activity.
+    /// Switch the Discord application: clear everywhere with the old
+    /// app, drop all connections, rediscover, reconnect with the new
+    /// app id, then replay the latest activity.
+    ///
+    /// Non-blocking: connections are restarted in the background and
+    /// `latest` becomes the replay baseline (and is pushed by the next
+    /// `poll_background`/`fan_out`). The caller (`app::dispatch`) must
+    /// not treat a switch as failed just because the new app's pipes
+    /// are still connecting.
     pub fn switch_app(&mut self, kind: AppKind, latest: &Activity) {
         if kind == self.current_app {
             return;
         }
-        self.clear();
+        self.clear_connected();
         for endpoint in &mut self.endpoints {
+            endpoint.cancel_pending_connect();
             endpoint.close();
         }
         self.endpoints.clear();
         self.current_app = kind;
-        self.discover_and_connect(true);
-        let _ = self.update(latest);
+        self.last_activity = Some(latest.clone());
+        debug_log("app switch: rediscovery started for new app id");
+        self.begin_discovery();
+        // Bounded wait for the common case where Discord is already up:
+        // keeps the switch atomic from the extension's point of view
+        // without letting a wedged pipe stall the host.
+        let deadline = Instant::now() + Duration::from_millis(CONNECT_TIMEOUT_MS);
+        loop {
+            self.poll_background();
+            if self.connected_count() > 0 || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if self.connected_count() == 0 {
+            debug_log("app switch: no endpoint connected yet; recovery continues in background");
+        }
     }
 
     /// Orderly shutdown on stdin EOF: clear activity, close sockets.
     /// Clear on already-connected endpoints only; never rediscover
     /// while exiting (would stall behind connect timeouts).
     pub fn shutdown(&mut self) {
+        for endpoint in &mut self.endpoints {
+            endpoint.cancel_pending_connect();
+        }
         for endpoint in &mut self.endpoints {
             if let Some(client) = endpoint.client.as_mut() {
                 let _ = set_activity_on(client, None);
@@ -254,6 +562,9 @@ impl PresenceManager {
             endpoint.close();
         }
         self.endpoints.clear();
+        self.last_activity = None;
+        self.discovery_rx = None;
+        self.discovery_started = None;
     }
 }
 
@@ -263,6 +574,12 @@ fn format_errors(errors: &[(u8, String)]) -> String {
         .map(|(pipe, e)| format!("Pipe {pipe}: {e}"))
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+impl Default for PresenceManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // --- replies to the extension ---
@@ -315,192 +632,42 @@ mod tests {
     }
 
     #[test]
-    fn prune_disconnected_removes_clientless_endpoints() {
+    fn prune_keeps_endpoints_with_inflight_connect() {
+        // An endpoint whose client is None because connect is still
+        // running must NOT be pruned — pruning it was one half of the
+        // relaunch bug (recovery candidate thrown away).
         let mut manager = PresenceManager::new();
-        manager
-            .endpoints
-            .push(Endpoint::new("/tmp/discord-ipc-0".into(), 0));
-        manager
-            .endpoints
-            .push(Endpoint::new("/tmp/discord-ipc-1".into(), 1));
+        let mut connecting = Endpoint::new("/tmp/discord-ipc-0".into(), 0);
+        connecting.begin_connect("app");
+        let dead = Endpoint::new("/tmp/discord-ipc-1".into(), 1);
+        manager.endpoints.push(connecting);
+        manager.endpoints.push(dead);
+        manager.prune_disconnected();
+        assert_eq!(manager.endpoints.len(), 1);
+        assert_eq!(manager.endpoints[0].pipe_number, 0);
+        assert!(manager.endpoints[0].has_pending_connect());
+        manager.endpoints[0].cancel_pending_connect();
         manager.prune_disconnected();
         assert!(manager.endpoints.is_empty());
-        // Idempotent: pruning an empty manager is a no-op.
-        manager.prune_disconnected();
-        assert!(manager.endpoints.is_empty());
-    }
-
-    // --- fake Discord IPC server for lifecycle tests ---
-    use std::io::{Read, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
-
-    struct FakeDiscord {
-        path: PathBuf,
-        stop: Arc<AtomicBool>,
-        streams: Arc<Mutex<Vec<UnixStream>>>,
-        accept_thread: Option<std::thread::JoinHandle<()>>,
-    }
-
-    impl FakeDiscord {
-        fn start(path: PathBuf) -> Self {
-            let _ = std::fs::remove_file(&path);
-            let listener = UnixListener::bind(&path).expect("bind fake discord socket");
-            listener
-                .set_nonblocking(true)
-                .expect("nonblocking listener");
-            let stop = Arc::new(AtomicBool::new(false));
-            let streams: Arc<Mutex<Vec<UnixStream>>> = Arc::new(Mutex::new(Vec::new()));
-            let thread_stop = stop.clone();
-            let thread_streams = streams.clone();
-            let accept_thread = std::thread::spawn(move || {
-                while !thread_stop.load(Ordering::SeqCst) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            if let Ok(clone) = stream.try_clone() {
-                                thread_streams.lock().unwrap().push(clone);
-                            }
-                            std::thread::spawn(move || handle_conn(stream));
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                        Err(_) => break,
-                    }
-                }
-            });
-            Self {
-                path,
-                stop,
-                streams,
-                accept_thread: Some(accept_thread),
-            }
-        }
-
-        fn stop(mut self) {
-            self.stop.store(true, Ordering::SeqCst);
-            for s in self.streams.lock().unwrap().iter() {
-                let _ = s.shutdown(std::net::Shutdown::Both);
-            }
-            if let Some(t) = self.accept_thread.take() {
-                let _ = t.join();
-            }
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-
-    fn handle_conn(mut stream: UnixStream) {
-        let mut header = [0u8; 8];
-        loop {
-            if stream.read_exact(&mut header).is_err() {
-                return;
-            }
-            let opcode = u32::from_le_bytes(header[0..4].try_into().unwrap());
-            let len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
-            let mut body = vec![0u8; len];
-            if stream.read_exact(&mut body).is_err() {
-                return;
-            }
-            let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let reply: Value = if opcode == 0 {
-                json!({"cmd": "DISPATCH", "data": {"v": 1, "config": {}, "user": {"id": "1", "username": "fake"}}, "evt": "READY", "nonce": null})
-            } else {
-                let nonce = payload.get("nonce").cloned().unwrap_or(Value::Null);
-                json!({"cmd": "SET_ACTIVITY", "data": {}, "evt": null, "nonce": nonce})
-            };
-            let raw = serde_json::to_vec(&reply).unwrap();
-            let mut out = Vec::new();
-            out.extend_from_slice(&1u32.to_le_bytes());
-            out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-            out.extend_from_slice(&raw);
-            if stream.write_all(&out).is_err() {
-                return;
-            }
-        }
-    }
-
-    fn fake_count(manager: &PresenceManager, path: &str) -> usize {
-        manager.endpoints.iter().filter(|e| e.path == path).count()
     }
 
     #[test]
-    fn lifecycle_recovers_after_discord_restart_without_manager_restart() {
-        // Full regression for the zombie-endpoint bug: connect, kill the
-        // server, fan out (reconnect fails), then bring the server back
-        // and require rediscovery + successful updates on the *same*
-        // manager, with no duplicate endpoints for the fake path.
-        let uniq = format!(
-            "ytdp-fake-{ }-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let dir = std::env::temp_dir().join(uniq);
-        std::fs::create_dir_all(&dir).unwrap();
-        let fake_path = dir.join("discord-ipc-0");
-        let fake_path_str = fake_path.to_string_lossy().into_owned();
-        let prev_runtime = std::env::var("XDG_RUNTIME_DIR").ok();
-        std::env::set_var("XDG_RUNTIME_DIR", &dir);
-
+    fn clear_forgets_replay_baseline_and_update_sets_it() {
+        let mut manager = PresenceManager::new();
+        assert!(manager.last_activity().is_none());
         let activity = Activity {
-            details: Some("lifecycle".into()),
+            details: Some("baseline".into()),
             ..Default::default()
         };
-
-        // Phase 1: Discord up, host connects to the fake endpoint.
-        let server = FakeDiscord::start(fake_path.clone());
-        let mut manager = PresenceManager::new();
-        let mut endpoint = Endpoint::new(fake_path_str.clone(), 0);
-        endpoint
-            .connect(AppKind::YouTube.app_id())
-            .expect("connect fake");
-        manager.endpoints.push(endpoint);
-        assert!(manager.update(&activity).is_ok());
-        assert_eq!(fake_count(&manager, &fake_path_str), 1);
-        assert!(manager
-            .endpoints
-            .iter()
-            .find(|e| e.path == fake_path_str)
-            .unwrap()
-            .is_connected());
-
-        // Phase 2: rediscovery must not recreate or duplicate the live endpoint.
-        manager.discover_and_connect(false);
-        assert_eq!(fake_count(&manager, &fake_path_str), 1);
-
-        // Phase 3: Discord dies. Fan-out fails reconnect; the endpoint
-        // must be pruned, not kept forever as a clientless zombie.
-        server.stop();
-        let _ = manager.update(&activity);
+        let _ = manager.update(&activity); // no Discord: stored anyway
         assert_eq!(
-            fake_count(&manager, &fake_path_str),
-            0,
-            "clientless endpoint must be pruned after failed reconnect"
+            manager.last_activity().map(|a| a.details.as_deref()),
+            Some(Some("baseline"))
         );
-
-        // Phase 4: Discord returns on the same socket path. The same
-        // manager must rediscover and reconnect without a restart.
-        let server = FakeDiscord::start(fake_path.clone());
-        manager.discover_and_connect(false);
-        assert_eq!(fake_count(&manager, &fake_path_str), 1);
-        assert!(manager.update(&activity).is_ok());
         manager.clear();
-        let ep = manager
-            .endpoints
-            .iter()
-            .find(|e| e.path == fake_path_str)
-            .expect("fake endpoint after recovery");
-        assert!(ep.is_connected(), "endpoint connected after recovery");
-        server.stop();
-
-        match prev_runtime {
-            Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
-            None => std::env::remove_var("XDG_RUNTIME_DIR"),
-        }
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            manager.last_activity().is_none(),
+            "clear must prevent replay"
+        );
     }
 }

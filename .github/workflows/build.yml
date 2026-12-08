@@ -13,6 +13,20 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        working-directory: NativeHost
+        run: cargo fmt --check
+
+      - name: Run tests (incl. Windows named-pipe lifecycle)
+        working-directory: NativeHost
+        run: cargo test
+
+      - name: Lint
+        working-directory: NativeHost
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Build Windows
         working-directory: NativeHost
