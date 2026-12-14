@@ -174,6 +174,13 @@ mod unix_fake {
                 while !thread_stop.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            // BSD/macOS: an accepted socket inherits O_NONBLOCK
+                            // from the (non-blocking) listener, Linux does not.
+                            // serve_conn needs blocking reads; otherwise its
+                            // first read fails with WouldBlock, the thread
+                            // exits without replying, and the client's
+                            // blocking handshake read hangs forever.
+                            let _ = stream.set_nonblocking(false);
                             if let Ok(clone) = stream.try_clone() {
                                 thread_streams.lock().unwrap().push(clone);
                             }

@@ -20,6 +20,7 @@ permissions:
 
 jobs:
   build-windows:
+    timeout-minutes: 30
     runs-on: windows-latest
 
     steps:
@@ -36,6 +37,7 @@ jobs:
         run: cargo fmt --check
 
       - name: Run tests (incl. Windows named-pipe lifecycle)
+        timeout-minutes: 10
         working-directory: NativeHost
         run: cargo test
 
@@ -50,7 +52,9 @@ jobs:
       - name: Build MSI installer (WiX)
         shell: pwsh
         run: |
-          dotnet tool install --global wix
+          # Pinned: WiX v7+ requires accepting the OSMF EULA (WIX7015).
+          # v5 is the last line without it and reads the v4 schema used here.
+          dotnet tool install --global wix --version 5.0.2
           $wixArgs = @("build", "YTDPsetup.wxs", "-arch", "x64", "-o", "YTDPsetup.msi")
           # MSI versions are numeric: v1.7.1-rc1 -> 1.7.1. Without a tag
           # (manual dry run) the default in YTDPsetup.wxs is used.
@@ -119,6 +123,7 @@ jobs:
           path: dist/*
 
   build-linux:
+    timeout-minutes: 30
     # Older base image => binary links against an older glibc and runs on
     # more distributions.
     runs-on: ubuntu-22.04
@@ -137,6 +142,7 @@ jobs:
         run: cargo fmt --check
 
       - name: Run tests (incl. Unix IPC lifecycle)
+        timeout-minutes: 10
         working-directory: NativeHost
         run: cargo test
 
@@ -170,6 +176,7 @@ jobs:
           path: dist/*
 
   build-macos:
+    timeout-minutes: 30
     runs-on: macos-latest
 
     steps:
@@ -187,6 +194,7 @@ jobs:
         run: cargo fmt --check
 
       - name: Run tests (native arch)
+        timeout-minutes: 10
         working-directory: NativeHost
         run: cargo test
 
