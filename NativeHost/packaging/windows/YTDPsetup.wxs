@@ -29,7 +29,7 @@
       dotnet tool install -g wix
       wix build YTDPsetup.wxs -d Version=1.7.1 -o YTDPsetup.msi
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wix">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
 
   <!--
     Version is the MSI package version only (passed by CI from the
