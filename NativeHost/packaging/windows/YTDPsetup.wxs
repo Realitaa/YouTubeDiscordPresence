@@ -80,18 +80,16 @@
                 KeyPath="yes" />
           <RegistryValue Root="HKLM"
                          Key="SOFTWARE\Google\Chrome\NativeMessagingHosts\com.ytdp.discord.presence"
-                         Name=""
                          Type="string"
                          Value="[APPLICATIONFOLDER]main.json" />
         </Component>
 
         <Component Id="cmpFirefoxManifest" Guid="4D8F1E73-6B2C-4A9D-9E5F-1C7B3A8D6E5F">
-          <File Id="main-firefox.json"
+          <File Id="main_firefox.json"
                 Source="main-firefox.json"
                 KeyPath="yes" />
           <RegistryValue Root="HKLM"
                          Key="SOFTWARE\Mozilla\NativeMessagingHosts\com.ytdp.discord.presence"
-                         Name=""
                          Type="string"
                          Value="[APPLICATIONFOLDER]main-firefox.json" />
         </Component>
