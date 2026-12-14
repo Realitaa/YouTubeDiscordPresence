@@ -5,7 +5,7 @@
 #   ./install.sh [path-to-binary]
 #
 # Default binary: youtubediscordpresence-host next to this script
-# (place the arch-correct macOS binary from the distribution ZIP
+# (the distribution archive ships one universal arm64+x86_64 binary
 # alongside install.sh) or ../../target/release/youtubediscordpresence-host
 # when run from a source checkout after `cargo build --release`.
 #
@@ -44,7 +44,7 @@ elif [ -f "$SCRIPT_DIR/../../target/release/youtubediscordpresence-host" ]; then
   SRC="$SCRIPT_DIR/../../target/release/youtubediscordpresence-host"
 else
   echo "install.sh: binary not found next to the script or in ../../target/release/." >&2
-  echo "Use the binary from the matching macOS-$WANT_ARCH distribution ZIP," >&2
+  echo "Run it from the extracted macOS distribution archive (it ships the binary)," >&2
   echo "or pass an explicit path: ./install.sh /path/to/youtubediscordpresence-host" >&2
   exit 1
 fi

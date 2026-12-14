@@ -6,12 +6,11 @@ in Discord Rich Presence.
 
 ## Install (recommended)
 
-1. Download the ZIP for your Mac:
-   - Apple Silicon (M1/M2/M3/M4): `YouTubeDiscordPresence-macOS-arm64.zip`
-   - Intel Mac: `YouTubeDiscordPresence-macOS-x64.zip`
-   Unsure? Apple menu → **About This Mac**. Apple Silicon chips are
-   named M1/M2/M3/M4; Intel Macs show an Intel processor name.
-2. Unzip it anywhere (for example your Downloads or Desktop folder).
+1. Download `YouTubeDiscordPresence-macOS-universal.tar.gz` from the
+   GitHub Releases page. One archive works on both Apple Silicon
+   (M1/M2/M3/M4) and Intel Macs.
+2. Extract it anywhere (double-click it in Finder, or `tar xzf`).
+   The installer is in the `macos` folder.
 3. Close Chrome/Chromium/Brave/Firefox completely.
 4. Double-click **Install.command** and wait for "Done".
 5. Reopen your browser, make sure Discord desktop is running with

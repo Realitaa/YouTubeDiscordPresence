@@ -17,6 +17,11 @@ Only the executable file itself is swapped. The original Node.js
 executable is kept next to it as YTDPwin.exe.node-backup so you can
 roll back at any time.
 
+NOTE: this patcher is for people who want to keep their existing
+upstream installation. For a new install, or to upgrade the upstream
+install in place without this patcher, use the MSI instead
+(YouTubeDiscordPresence-Windows-x64.msi on the GitHub Releases page).
+
 BEFORE YOU START
 ----------------
 1. Install YouTubeDiscordPresence from the upstream installer first

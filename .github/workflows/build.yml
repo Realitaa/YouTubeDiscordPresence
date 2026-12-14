@@ -1,7 +1,22 @@
-name: Build Installers
+name: Build & Release
+
+# - Push a tag like v1.7.1 (or v1.7.1-rc1 for a pre-release) to build every
+#   platform and publish a GitHub Release with the installers + SHA256SUMS.
+# - Run manually (workflow_dispatch) for a dry run: everything is built and
+#   tested, artifacts are uploaded to the run, but no Release is created.
+#
+# The tag is the PACKAGE version (MSI ProductVersion, release name). It is
+# independent of the Native Host protocol version (NATIVE_VERSION = 1.7.0 in
+# src/app.rs), which the browser extension compares against.
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-windows:
@@ -32,31 +47,81 @@ jobs:
         working-directory: NativeHost
         run: cargo build --release
 
-      - name: Package Windows distribution (patcher)
+      - name: Build MSI installer (WiX)
         shell: pwsh
         run: |
-          $pkg = "YouTubeDiscordPresence-Windows-x64"
+          dotnet tool install --global wix
+          $wixArgs = @("build", "YTDPsetup.wxs", "-arch", "x64", "-o", "YTDPsetup.msi")
+          # MSI versions are numeric: v1.7.1-rc1 -> 1.7.1. Without a tag
+          # (manual dry run) the default in YTDPsetup.wxs is used.
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $v = ($env:GITHUB_REF_NAME -replace '^v', '') -replace '-.*$', ''
+            $wixArgs += @("-d", "Version=$v")
+          }
+          Push-Location NativeHost\packaging\windows
+          wix @wixArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+      - name: Smoke-test MSI (install, verify, uninstall)
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path NativeHost\packaging\windows\YTDPsetup.msi).Path
+          $dir = Join-Path $env:ProgramFiles "YouTubeDiscordPresence"
+          $keys = @(
+            "HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.ytdp.discord.presence",
+            "HKLM:\SOFTWARE\Mozilla\NativeMessagingHosts\com.ytdp.discord.presence"
+          )
+
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v install.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 60; throw "msiexec /i failed: $($p.ExitCode)" }
+
+          foreach ($f in "YTDPwin.exe", "main.json", "main-firefox.json") {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
+          }
+          foreach ($k in $keys) {
+            if (-not (Test-Path $k)) { throw "missing registry key after install: $k" }
+          }
+          # The manifest `path` must point at a file that exists next to it.
+          $m = Get-Content (Join-Path $dir "main.json") -Raw | ConvertFrom-Json
+          if (-not (Test-Path (Join-Path $dir $m.path))) { throw "manifest path target missing: $($m.path)" }
+
+          $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /l*v uninstall.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 60; throw "msiexec /x failed: $($p.ExitCode)" }
+          if (Test-Path (Join-Path $dir "YTDPwin.exe")) { throw "YTDPwin.exe still present after uninstall" }
+          foreach ($k in $keys) {
+            if (Test-Path $k) { throw "registry key still present after uninstall: $k" }
+          }
+
+      - name: Package Windows assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item NativeHost\packaging\windows\YTDPsetup.msi -Destination dist\YouTubeDiscordPresence-Windows-x64.msi
+
+          # Patcher: for machines that already have the upstream install and
+          # want to keep it. It replaces the upstream YTDPwin.exe in place,
+          # so the Rust binary ships under that exact name.
+          $pkg = "patcher-staging"
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
           Copy-Item NativeHost\packaging\windows-patch\ApplyPatch.bat,
                     NativeHost\packaging\windows-patch\ApplyPatch.ps1,
                     NativeHost\packaging\windows-patch\Rollback.bat,
                     NativeHost\packaging\windows-patch\Rollback.ps1,
                     NativeHost\packaging\windows-patch\README.txt -Destination $pkg
-          # The patcher replaces the upstream YTDPwin.exe in place; ship the
-          # Rust binary under that exact name next to the patcher scripts.
           Copy-Item NativeHost\target\release\youtubediscordpresence-host.exe -Destination "$pkg\YTDPwin.exe"
-          # No ZIP is created here: upload-artifact archives the folder
-          # itself, so downloading the artifact yields the files directly
-          # instead of a ZIP inside a ZIP.
+          Compress-Archive -Path "$pkg\*" -DestinationPath dist\YouTubeDiscordPresence-Windows-Patcher.zip
 
-      - name: Upload Windows artifact
+      - name: Upload Windows assets
         uses: actions/upload-artifact@v4
         with:
-          name: YouTubeDiscordPresence-Windows-x64
-          path: YouTubeDiscordPresence-Windows-x64
+          name: assets-windows
+          path: dist/*
 
   build-linux:
-    runs-on: ubuntu-latest
+    # Older base image => binary links against an older glibc and runs on
+    # more distributions.
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout
@@ -87,22 +152,22 @@ jobs:
         run: |
           set -e
           PKG="YouTubeDiscordPresence-Linux-x64"
-          # Flat layout: scripts and binary at the package root so users
-          # do not dig through subfolders after extracting. install.sh
-          # finds the binary next to itself (distribution layout) as
-          # well as in ../../target/release/ (source-checkout layout).
-          mkdir -p "$PKG"
+          # Flat layout: scripts and binary at the package root. install.sh
+          # finds the binary next to itself (distribution layout) as well as
+          # in ../../target/release/ (source-checkout layout).
+          mkdir -p "$PKG" dist
           cp NativeHost/packaging/linux/install.sh NativeHost/packaging/linux/uninstall.sh NativeHost/packaging/linux/make-manifest.sh "$PKG/"
           cp NativeHost/target/release/youtubediscordpresence-host "$PKG/"
           cp NativeHost/README.md "$PKG/"
           chmod +x "$PKG/install.sh" "$PKG/uninstall.sh" "$PKG/make-manifest.sh" "$PKG/youtubediscordpresence-host"
-          # No ZIP created here: upload-artifact archives the folder.
+          # tar keeps the executable bits (a ZIP artifact would not reliably).
+          tar -czf "dist/$PKG.tar.gz" "$PKG"
 
-      - name: Upload Linux artifact
+      - name: Upload Linux assets
         uses: actions/upload-artifact@v4
         with:
-          name: YouTubeDiscordPresence-Linux-x64
-          path: YouTubeDiscordPresence-Linux-x64
+          name: assets-linux
+          path: dist/*
 
   build-macos:
     runs-on: macos-latest
@@ -137,37 +202,67 @@ jobs:
         working-directory: NativeHost
         run: cargo build --release --target x86_64-apple-darwin
 
-      - name: Package macOS arm64 distribution
+      - name: Package macOS universal distribution
         run: |
           set -e
-          PKG="YouTubeDiscordPresence-macOS-arm64"
-          mkdir -p "$PKG/macos"
+          PKG="YouTubeDiscordPresence-macOS-universal"
+          mkdir -p "$PKG/macos" "$PKG/linux" dist
           cp -R NativeHost/packaging/macos/. "$PKG/macos/"
-          mkdir -p "$PKG/linux" && cp NativeHost/packaging/linux/make-manifest.sh "$PKG/linux/"
-          cp NativeHost/target/aarch64-apple-darwin/release/youtubediscordpresence-host "$PKG/macos/"
-          chmod +x "$PKG/macos/Install.command" "$PKG/macos/Uninstall.command" "$PKG/macos/install.sh" "$PKG/macos/uninstall.sh" "$PKG/macos/youtubediscordpresence-host"
-          # No ZIP created here: upload-artifact archives the folder
-          # (ditto compression no longer needed; executable bits are
-          # preserved by upload-artifact for the files inside).
+          cp NativeHost/packaging/linux/make-manifest.sh "$PKG/linux/"
 
-      - name: Package macOS x86_64 distribution
+          # One universal binary (arm64 + x86_64) instead of two packages.
+          lipo -create \
+            NativeHost/target/aarch64-apple-darwin/release/youtubediscordpresence-host \
+            NativeHost/target/x86_64-apple-darwin/release/youtubediscordpresence-host \
+            -output "$PKG/macos/youtubediscordpresence-host"
+          lipo -archs "$PKG/macos/youtubediscordpresence-host" | tee archs.txt
+          grep -q arm64 archs.txt && grep -q x86_64 archs.txt
+
+          # Ad-hoc signature (no Apple Developer account): satisfies the
+          # arm64 requirement that code be signed, but is NOT notarization.
+          codesign --force -s - "$PKG/macos/youtubediscordpresence-host"
+          codesign --verify --verbose "$PKG/macos/youtubediscordpresence-host"
+
+          chmod +x "$PKG/macos/Install.command" "$PKG/macos/Uninstall.command" "$PKG/macos/install.sh" "$PKG/macos/uninstall.sh" "$PKG/macos/youtubediscordpresence-host"
+          tar -czf "dist/$PKG.tar.gz" "$PKG"
+
+      - name: Upload macOS assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets-macos
+          path: dist/*
+
+  release:
+    # Only for tag pushes; manual runs stop after the build jobs.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: assets-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
         run: |
-          set -e
-          PKG="YouTubeDiscordPresence-macOS-x64"
-          mkdir -p "$PKG/macos"
-          cp -R NativeHost/packaging/macos/. "$PKG/macos/"
-          mkdir -p "$PKG/linux" && cp NativeHost/packaging/linux/make-manifest.sh "$PKG/linux/"
-          cp NativeHost/target/x86_64-apple-darwin/release/youtubediscordpresence-host "$PKG/macos/"
-          chmod +x "$PKG/macos/Install.command" "$PKG/macos/Uninstall.command" "$PKG/macos/install.sh" "$PKG/macos/uninstall.sh" "$PKG/macos/youtubediscordpresence-host"
+          ls -l
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
 
-      - name: Upload macOS arm64 artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: YouTubeDiscordPresence-macOS-arm64
-          path: YouTubeDiscordPresence-macOS-arm64
-
-      - name: Upload macOS x86_64 artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: YouTubeDiscordPresence-macOS-x64
-          path: YouTubeDiscordPresence-macOS-x64
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=""
+          # v1.7.1-rc1 etc. are published as pre-releases.
+          case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes $flags

@@ -41,10 +41,11 @@ cargo test
 Binary: `target/release/youtubediscordpresence-host`
 (`youtubediscordpresence-host.exe` on Windows).
 
-The package version is `1.7.0` and must stay in lock-step with
-`REQUIRED_NATIVE_VERSION` in `../Extension/background.js` — the
-extension compares versions and re-asks for an update when the host
-reports something older.
+The protocol version the host reports (`NATIVE_VERSION`, `1.7.0`) must be
+**at least** `REQUIRED_NATIVE_VERSION` in `../Extension/background.js`:
+the extension only warns when the host reports something older. The
+installer/release version (the Git tag, MSI `Version`) is a separate,
+package-level number and does not have to match it.
 
 ## Install and register the host
 

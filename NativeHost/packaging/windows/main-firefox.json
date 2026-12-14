@@ -1,7 +1,7 @@
 {
     "name": "com.ytdp.discord.presence",
     "description": "YouTubeDiscordPresence Rust Native Messaging Host",
-    "path": "youtubediscordpresence-host.exe",
+    "path": "YTDPwin.exe",
     "type": "stdio",
     "allowed_extensions": [
         "@youtubediscordpresence"

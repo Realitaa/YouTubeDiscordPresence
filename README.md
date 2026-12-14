@@ -32,9 +32,23 @@ If you've already downloaded the extension, **skip the first step!**
 <a href="https://chromewebstore.google.com/detail/youtubediscordpresence/hnmeidgkfcbpjjjpmjmpehjdljlaeaaa"><img alt="Download on the Chrome Web Store" src="https://developer.chrome.com/static/docs/webstore/branding/image/HRs9MPufa1J1h5glNhut.png" height=60px></img></a>
 <a href="https://addons.mozilla.org/en-US/firefox/addon/youtubediscordpresence/"><img alt="Download on the Firefox Addon Store" src="https://extensionworkshop.com/assets/img/documentation/publish/get-the-addon-178x60px.dad84b42.png" height=60px></img></a>
 
-2. Build and register the desktop component in [`NativeHost/`](NativeHost/README.md)
-   (`cargo build --release`, then the browser registration manifest).
-   - **Note:** Linux is verified; Windows/macOS builds exist but are not E2E-tested yet.
+2. Install the desktop component (Rust native host) from the
+   [latest release](https://github.com/Realitaa/YouTubeDiscordPresence/releases/latest).
+   Verify downloads against `SHA256SUMS` in the same release.
+
+   | OS | Download | How |
+   |---|---|---|
+   | Windows | `YouTubeDiscordPresence-Windows-x64.msi` | Run it (one UAC prompt). It also upgrades an existing upstream install in place. |
+   | Windows (keep upstream install) | `YouTubeDiscordPresence-Windows-Patcher.zip` | Extract, run `ApplyPatch.bat`. `Rollback.bat` restores the original. |
+   | Linux | `YouTubeDiscordPresence-Linux-x64.tar.gz` | `tar xzf ...`, then `sh YouTubeDiscordPresence-Linux-x64/install.sh` |
+   | macOS (Apple Silicon + Intel) | `YouTubeDiscordPresence-macOS-universal.tar.gz` | Extract, then run `macos/install.sh` (or open `macos/Install.command`). |
+
+   - Releases are not code-signed yet. Windows SmartScreen may show
+     "Windows protected your PC": choose **More info → Run anyway**.
+     On macOS, if `Install.command` is blocked, right-click it and choose
+     **Open**, or run `sh macos/install.sh` in Terminal.
+   - Details and building from source: [`NativeHost/README.md`](NativeHost/README.md).
+   - **Note:** Linux is verified; Windows/macOS packages are built by CI but not E2E-tested yet.
 
 Still confused? Watch the **installation tutorial** on YouTube using [**<ins>this link</ins>**](https://www.youtube.com/watch?v=BWPNqPGFyL4).
 
@@ -54,7 +68,10 @@ Restarting your PC usually resolves any issues, especially on first install.
 
 ## Bugs, Feature Requests, or Support
 
-Go [here](https://github.com/XFG16/YouTubeDiscordPresence/issues/new/choose) and follow the template!
+For problems with the Rust native host or its installers, open an issue
+[here](https://github.com/Realitaa/YouTubeDiscordPresence/issues/new). For the
+browser extension itself, see the upstream project
+[here](https://github.com/XFG16/YouTubeDiscordPresence/issues/new/choose).
 
 ---
 
