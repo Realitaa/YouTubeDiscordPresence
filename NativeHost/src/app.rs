@@ -22,11 +22,11 @@ use crate::discord::{error_message, success_message, AppKind, PresenceManager, I
 use crate::native_messaging::write_message;
 
 /// Host version reported to the extension. Must match
-/// `REQUIRED_NATIVE_VERSION` in `../Extension/background.js` ("1.7.0")
+/// `REQUIRED_NATIVE_VERSION` in `../Extension/background.js` ("1.8.0")
 /// The extension compares versions and
 /// re-asks when ours is older; reporting the same version keeps behaviour
 /// identical.
-pub const NATIVE_VERSION: &str = "1.7.0";
+pub const NATIVE_VERSION: &str = "1.8.0";
 
 /// Handle one incoming message, then report any account change it caused.
 /// Returns false when the host should stop (stdout broken or a malformed
@@ -152,14 +152,14 @@ mod tests {
 
     #[test]
     fn version_matches_extension_requirement() {
-        // Extension/background.js: REQUIRED_NATIVE_VERSION = "1.7.0".
-        assert_eq!(NATIVE_VERSION, "1.7.0");
-        assert_eq!(env!("CARGO_PKG_VERSION"), "1.7.0");
+        // Extension/background.js: REQUIRED_NATIVE_VERSION = "1.8.0".
+        assert_eq!(NATIVE_VERSION, "1.8.0");
+        assert_eq!(env!("CARGO_PKG_VERSION"), "1.8.0");
     }
 
     #[test]
     fn version_reply_shape() {
         let v = json!({ "nativeVersion": NATIVE_VERSION });
-        assert_eq!(v["nativeVersion"], "1.7.0");
+        assert_eq!(v["nativeVersion"], "1.8.0");
     }
 }

@@ -18,8 +18,8 @@ changed to accommodate this host.
 
 | Message | Meaning | Host action |
 |---|---|---|
-| `{"getNativeVersion": true}` | Version query (sent on connect, and whenever the stored version status is stale) | Reply `VERSION_REQUEST_RECEIVED`, then `{"nativeVersion": "1.7.0"}` |
-| `{"presenceData": {...}, "jsApplicationType": "youtube"\|"youtubeMusic", ...}` | Presence update; `presenceData` is the final Discord activity object, legacy fields (`cppData`, `jsTitle`, …) are ignored | Reply `UPDATE_REQUEST_RECEIVED`, then fan out; reply `PRESENCE_UPDATING_ERROR` + clear when every endpoint fails |
+| `{"getNativeVersion": true}` | Version query (sent on connect, and whenever the stored version status is stale) | Reply `VERSION_REQUEST_RECEIVED`, `{"nativeVersion": "1.8.0"}`, then `{"discordAccounts": [...]}` |
+| `{"presenceData": {...}, "jsApplicationType": "youtube"\|"youtubeMusic", "discordAccountId": "", ...}` | Presence update; `presenceData` is the final Discord activity object, legacy fields (`cppData`, `jsTitle`, …) are ignored | Reply `UPDATE_REQUEST_RECEIVED`, then fan out; reply `PRESENCE_UPDATING_ERROR` + clear when every endpoint fails |
 | `{"presenceData": "#*IDLE*#"}` | Idle / playback stopped | Reply `CLEAR_REQUEST_RECEIVED`, then clear everywhere |
 
 Dispatch order: idle string first, then `presenceData`, then
@@ -30,7 +30,8 @@ Messages without any of these shapes are ignored (logged to stderr).
 
 | Reply | Meaning |
 |---|---|
-| `{"nativeVersion": "1.7.0"}` | Host version; must equal `REQUIRED_NATIVE_VERSION` in `background.js` |
+| `{"nativeVersion": "1.8.0"}` | Host version; must be at least `REQUIRED_NATIVE_VERSION` in `background.js` |
+| `{"discordAccounts": [{"id", "name"}]}` | Connected Discord accounts, one entry per account. Sent after every version reply (even empty: it tells the extension that selection is supported) and whenever the list changes |
 | `{"data": "0_SUCCESS: <EVENT>"}` | Lifecycle notices the extension logs (`PRESENCE_UPDATED`, `PRESENCE_CLEARED`, `VERSION_REQUEST_RECEIVED`, …) |
 | `{"data": "1_CLIENT_ERROR: <EVENT>[: <detail>]"}` | Failures; the extension console-logs any `data` containing “error” (case-insensitive) as an error |
 
@@ -42,16 +43,17 @@ version reply doubles as the connection signal.
 Built by `generatePresenceData()` in the extension and forwarded here:
 
 - `type`: `3` Watching (YouTube) / `2` Listening (YouTube Music)
-- `status_display_type`: `2` for YouTube Music only (song as status)
+- `status_display_type`: YouTube Music only; `2` (title, or title and
+  artist) or `1` (artist), from the popup setting
 - `details`, `state`: title/byline, pre-truncated to 128 chars
+- `details_url`, `state_url`: optional links that make them clickable
 - `assets`: `large_image` (thumbnail URL or bundled asset key),
   `large_text`, optional `small_image`/`small_text`
-- `timestamps`: `{start, end}` in **milliseconds**. Note the extension
-  computes them from fractional-second player values, so real payloads
-  carry floats (e.g. `1796578613041.966`); the host truncates to
-  integer ms on deserialisation. Livestreams send only `start`.
-- `buttons`: 0–2 entries (`Watch Video`/`Listen Along`/`Watch
-  Livestream`, `View Channel`); omitted entirely when empty.
+- `timestamps`: `{start, end}` in **milliseconds**. Extensions
+  before 1.9.0 sent floats (e.g. `1796578613041.966`); the host
+  truncates to integer ms on deserialisation. Livestreams send only `start`.
+- `buttons`: no longer sent since extension 1.9.0; still forwarded for
+  older extensions.
 
 ## Host behaviour
 
@@ -63,13 +65,19 @@ Built by `generatePresenceData()` in the extension and forwarded here:
   `NO_DISCORD_CLIENTS_CONNECTED`, `FATAL_RUNTIME_ERROR`).
 - App switch: clear with old app → drop all connections → rediscover →
   reconnect with new app id → replay latest activity.
-- Total update failure triggers a clear.
+- Account selection: `discordAccountId` is read from every presence
+  update; absent or empty means all accounts. Other accounts are cleared
+  before the selected one is updated. If the selected account is not
+  connected, nothing is shown and the activity waits for it.
+- A total update failure keeps the activity for replay on reconnect.
 - Multi-endpoint fan-out with per-endpoint failure isolation and a
   single reconnect+replay retry.
-- EOF: clear, close all, exit 0. Version `1.7.0`.
-- Discovery covers endpoints 0..9 and runs lazily at message
-  boundaries (10s cadence); the host is single-threaded and the
-  extension's ~1s update cadence keeps it fresh during playback.
+- EOF: clear, close all, exit 0. Version `1.8.0`.
+- Discovery covers endpoints 0..9 and runs every 10s from a
+  timer, or every 2s while an activity waits for a connection. The
+  extension only sends on changes, so nothing depends on messages.
+- Connections quiet for 10s are probed by re-sending their current state,
+  because PresenceForge does not report disconnects.
 - Application errors from Discord are surfaced as
   `PRESENCE_UPDATING_ERROR`. Live Discord reports them as
   `evt: "ERROR"` + `data:{code,message}`; the drain checks that shape
@@ -83,7 +91,7 @@ Built by `generatePresenceData()` in the extension and forwarded here:
 - No `CLIENT_READY_PIPE_{n}` / `CLIENT_DISCONNECTED_PIPE_{n}` events:
   the sync client reports state via return values. The extension only
   logs those strings; nothing depends on them functionally.
-- Connect/handshake and response waits are time-bounded (5s), so a
+- Connect/handshake (15s) and response waits (5s) are time-bounded, so a
   wedged Discord IPC endpoint cannot wedge native-messaging replies
   forever.
 
@@ -92,12 +100,13 @@ Built by `generatePresenceData()` in the extension and forwarded here:
 1. The popup shows a red “Incompatible operating system” banner on
    every non-Windows OS (`info.os != "win"` check in `popup.js`). It is
    display-only and does not block presence. Status that matters is
-   the `Desktop: v1.7.0` line at the bottom of the popup.
-2. The version gate is hard-coded (`REQUIRED_NATIVE_VERSION = "1.7.0"`).
+   the `Desktop: v1.8.0` line at the bottom of the popup.
+2. The version gate is hard-coded (`REQUIRED_NATIVE_VERSION = "1.8.0"`).
    Bumping the host version requires a coordinated extension release;
-   this host therefore reports `1.7.0`.
+   this host therefore reports `1.8.0`.
 3. Legacy message fields are ignored; only
-   `presenceData`, `jsApplicationType`, and `getNativeVersion` are read.
+   `presenceData`, `jsApplicationType`, `discordAccountId`, and
+   `getNativeVersion` are read.
 
 ## Test status
 

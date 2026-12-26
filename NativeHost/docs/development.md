@@ -65,9 +65,13 @@ load the extension, and play a video.
 2. `PresenceForge` is pinned (`=0.3.0` in `Cargo.toml`). Upgrading it
    is a deliberate change: re-verify `send_message`/`recv_message`,
    `connect()` validation, and the error-shape drain.
-3. Package version stays `1.7.0` in lock-step with
+3. Package version stays `1.8.0` in lock-step with
    `../Extension/background.js` (`REQUIRED_NATIVE_VERSION`).
-4. Run `cargo fmt && cargo check && cargo test` before finishing.
+4. Run `cargo fmt && cargo check && cargo test` before finishing, and
+   `node --test tests/*.test.js` in the repository root after merging
+   extension changes from upstream. Lifecycle tests must build their
+   manager with `PresenceManager::with_discovery`: `new()` also finds
+   the developer's running Discord.
 5. Update docs in the same change when behaviour, layout, or commands
    move: user-facing facts in `README.md`, internals in
    `docs/architecture.md`, contract facts in

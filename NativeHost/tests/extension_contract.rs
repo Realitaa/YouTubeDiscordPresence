@@ -186,7 +186,7 @@ fn extension_reply_formats_match_nodehost() {
 
 #[test]
 fn version_matches_extension_requirement() {
-    // Extension/background.js: REQUIRED_NATIVE_VERSION = "1.7.0".
-    assert_eq!(NATIVE_VERSION, "1.7.0");
-    assert_eq!(env!("CARGO_PKG_VERSION"), "1.7.0");
+    // Extension/background.js: REQUIRED_NATIVE_VERSION = "1.8.0".
+    assert_eq!(NATIVE_VERSION, "1.8.0");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "1.8.0");
 }

@@ -10,7 +10,7 @@ flowchart TD
     CS["Extension content script<br/>polls player every 1s,<br/>only while playing"]
     BG["Extension background<br/>builds final Discord payload<br/>immutable"]
     NM["Native Messaging<br/>4-byte LE length + JSON"]
-    DISP["app::dispatch<br/>idle / update / version routing"]
+    DISP["app::dispatch<br/>idle / update / version routing<br/>+ app::tick timer"]
     ACT["activity.rs<br/>typed model, epoch-ms<br/>normalisation"]
     MGR["PresenceManager<br/>discovery · fan-out · app switch"]
     EP["Endpoint<br/>connect · handshake<br/>SET_ACTIVITY + nonce drain"]
@@ -31,14 +31,14 @@ stderr.
 
 | Module | Owns |
 |---|---|
-| `src/main.rs` | Entry point only: wire stdin/stdout, run the loop, exit code. |
+| `src/main.rs` | Entry point only: read stdin on its own thread, run the message/timer loop, exit code. |
 | `src/lib.rs` | Crate root; declares modules so `tests/` can use them. |
-| `src/app.rs` | Application lifecycle + dispatch: idle/update/version routing, app-kind switch decision, reply writing. |
+| `src/app.rs` | Application lifecycle + dispatch: idle/update/version routing, app-kind switch decision, account list reporting, reply writing. |
 | `src/activity.rs` | Typed Activity model mirroring the extension payload; epoch-ms normalisation (the extension sends fractional timestamps). |
 | `src/native_messaging.rs` | 4-byte LE framing encode/decode and the multi-message read loop; size cap and malformed-input rejection. |
 | `src/discord/mod.rs` | Contract constants (app ids, idle sentinel) and module wiring. |
-| `src/discord/client.rs` | One endpoint: bounded connect+handshake, SET_ACTIVITY send, nonce drain with both Discord error shapes. |
-| `src/discord/manager.rs` | Many endpoints: discovery, dedupe, fan-out with reconnect-once, app-ID switch, shutdown; reply/error formatting helpers. |
+| `src/discord/client.rs` | One endpoint: bounded connect+handshake, SET_ACTIVITY send, nonce drain with both Discord error shapes, account identity from READY. |
+| `src/discord/manager.rs` | Many endpoints: discovery, dedupe, account selection, fan-out with reconnect-once, liveness probes, app-ID switch, shutdown; reply/error formatting helpers. |
 
 Visibility is deliberately minimal: cross-module items are
 `pub(crate)` where possible; `pub` is reserved for what `main.rs`,
@@ -46,11 +46,11 @@ integration tests, or the documented library surface need.
 
 ## Activity lifecycle
 
-1. **Update** — extension sends a full `presenceData` object about once
-   per second while playing. The host deserialises it into the typed
-   model, fans it out to every connected endpoint, and replies
-   `PRESENCE_UPDATED` (or `PRESENCE_UPDATING_ERROR` when every endpoint
-   failed, followed by a clear).
+1. **Update** — extension sends a full `presenceData` object when
+   something changes. The host deserialises it into the typed model and
+   fans it out to every endpoint of the selected account (all of them by
+   default), clearing the others first. `PRESENCE_UPDATING_ERROR` is
+   replied when no endpoint accepted it; the activity is kept for replay.
 2. **App switch** — when `jsApplicationType` changes, the host clears
    everywhere with the old application id, drops all connections,
    rediscovers, reconnects under the new id, and replays the latest
@@ -58,7 +58,7 @@ integration tests, or the documented library surface need.
    in-place switch.
 3. **Clear / idle** — the extension sends the `#*IDLE*#` sentinel when
    playback stops, the tab closes, or settings disable presence. The
-   host sends `activity: null` to every endpoint.
+   host sends `activity: null` to every endpoint showing an activity.
 4. **Shutdown** — stdin EOF (browser closed the port): clear on
    already-connected endpoints, close sockets, exit 0. Shutdown never
    rediscovers; that would stall exit behind connect timeouts.
@@ -76,14 +76,20 @@ PresenceForge's packet API (`send_message`/`recv_message`).
   endpoint reachable through several directories is connected once.
 - Connections are established **lazily**: `PresenceManager::new()` does
   no discovery so the first native-messaging reply is never blocked on
-  Discord. Discovery runs at the first fan-out and then at message
-  boundaries at most every 10 seconds (this host is single-threaded,
-  and the extension's 1s update cadence keeps
-  discovery fresh during playback).
+  Discord. Discovery runs from `PresenceManager::tick()`, which the main
+  loop calls after each message and at least every 500 ms: every 10
+  seconds, or every 2 while an activity waits for a connection.
+- Only the main thread touches the manager and stdout. The stdin reader
+  and the connect/discovery workers hand results over channels.
+- Every send goes through `deliver`, which compares the endpoint's
+  account with the selection. The account is re-read on each reconnect
+  and on a READY received mid-connection.
+- `tick()` probes connections that were quiet for 10 seconds by
+  re-sending their current state, and drops the dead ones.
 - Each endpoint is connected with `PipeConfig::CustomPath`, so the
   manager controls exactly which socket it talks to — required for
   multi-instance fan-out.
-- Connect+handshake runs on a worker thread with a 5 second budget.
+- Connect+handshake runs on a worker thread with a 15 second budget.
   PresenceForge's sync `connect()` blocks on `recv()` with no timeout
   surface (the socket is private), so abandoning the worker is the only
   bound available without forking the library. The response drain is
