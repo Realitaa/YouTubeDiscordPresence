@@ -1,6 +1,6 @@
 name: Build & Release
 
-# - Push a tag like v1.8.1 (or v1.8.1-rc1 for a pre-release) to build every
+# - Push a tag like v1.8.2 (or v1.8.2-rc1 for a pre-release) to build every
 #   platform and publish a GitHub Release with the installers + SHA256SUMS.
 # - Run manually (workflow_dispatch) for a dry run: everything is built and
 #   tested, artifacts are uploaded to the run, but no Release is created.
@@ -55,47 +55,27 @@ jobs:
           # Pinned: WiX v7+ requires accepting the OSMF EULA (WIX7015).
           # v5 is the last line without it and reads the v4 schema used here.
           dotnet tool install --global wix --version 5.0.2
-          $wixArgs = @("build", "YTDPsetup.wxs", "-arch", "x64", "-o", "YTDPsetup.msi")
-          # MSI versions are numeric: v1.8.1-rc1 -> 1.8.1. Without a tag
+          # MSI versions are numeric: v1.8.2-rc1 -> 1.8.2. Without a tag
           # (manual dry run) the default in YTDPsetup.wxs is used.
+          $v = ""
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $v = ($env:GITHUB_REF_NAME -replace '^v', '') -replace '-.*$', ''
-            $wixArgs += @("-d", "Version=$v")
           }
-          Push-Location NativeHost\packaging\windows
-          wix @wixArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
+          ./NativeHost/packaging/windows/build-msi.ps1 -Version $v
 
-      - name: Smoke-test MSI (install, verify, uninstall)
-        shell: pwsh
-        run: |
-          $msi = (Resolve-Path NativeHost\packaging\windows\YTDPsetup.msi).Path
-          $dir = Join-Path $env:ProgramFiles "YouTubeDiscordPresence"
-          $keys = @(
-            "HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.ytdp.discord.presence",
-            "HKLM:\SOFTWARE\Mozilla\NativeMessagingHosts\com.ytdp.discord.presence"
-          )
+      - name: Test MSI (install, upgrade over upstream, dialogs, uninstall)
+        timeout-minutes: 15
+        shell: powershell
+        run: ./NativeHost/packaging/windows/test-msi.ps1 -HostExe NativeHost/target/release/youtubediscordpresence-host.exe
 
-          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v install.log" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 60; throw "msiexec /i failed: $($p.ExitCode)" }
-
-          foreach ($f in "YTDPwin.exe", "main.json", "main-firefox.json") {
-            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
-          }
-          foreach ($k in $keys) {
-            if (-not (Test-Path $k)) { throw "missing registry key after install: $k" }
-          }
-          # The manifest `path` must point at a file that exists next to it.
-          $m = Get-Content (Join-Path $dir "main.json") -Raw | ConvertFrom-Json
-          if (-not (Test-Path (Join-Path $dir $m.path))) { throw "manifest path target missing: $($m.path)" }
-
-          $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /l*v uninstall.log" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 60; throw "msiexec /x failed: $($p.ExitCode)" }
-          if (Test-Path (Join-Path $dir "YTDPwin.exe")) { throw "YTDPwin.exe still present after uninstall" }
-          foreach ($k in $keys) {
-            if (Test-Path $k) { throw "registry key still present after uninstall: $k" }
-          }
+      - name: Upload MSI test logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msi-test
+          path: |
+            msi-test/*.log
+            msi-test/*.png
 
       - name: Package Windows assets
         shell: pwsh
@@ -271,7 +251,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=""
-          # v1.8.1-rc1 etc. are published as pre-releases.
+          # v1.8.2-rc1 etc. are published as pre-releases.
           case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \

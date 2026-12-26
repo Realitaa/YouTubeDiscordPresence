@@ -8,10 +8,15 @@
   Rust native host under the SAME file name, in the SAME folder, with
   the SAME UpgradeCode and registry keys.
 
-  It does NOT upgrade an upstream install: the upstream package is
-  per-user (InstallAllUsers = FALSE) and this one is per-machine, so
-  Windows Installer skips it ("Related install ... is per-user.
-  Skipping"). Users must uninstall the upstream package first.
+  Replacing an upstream install needs two things beyond the UpgradeCode:
+
+    * The same scope. Windows Installer skips related products installed
+      in the other scope. Like upstream, this package offers "Everyone /
+      Just me" and defaults to "Just me", but it preselects the scope of
+      an existing install and refuses a mismatch (YTDPui.wxs).
+    * REINSTALLMODE=amus. The upstream YTDPwin.exe carries a version
+      resource and the Rust binary does not, so by default Windows would
+      keep the "newer" Node.js file and never install ours.
 
   Matches the historical installer:
     * Installs to C:\Program Files\YouTubeDiscordPresence
@@ -22,7 +27,6 @@
       (the manifest `path` is relative to the manifest directory).
 
   Differences:
-    * Per-machine instead of per-user scope.
     * .vdproj (deprecated, requires Visual Studio) -> WiX .wxs.
     * Registry values are removed on uninstall (the historical
       .vdproj used DeleteAtUninstall=FALSE).
@@ -30,8 +34,10 @@
 
   Build (Windows, from this directory, after a release build of the
   host in NativeHost/, i.e. cargo build with the release profile):
-      dotnet tool install -g wix
-      wix build YTDPsetup.wxs -d Version=1.8.1 -o YTDPsetup.msi
+      dotnet tool install -g wix (version 5.0.2)
+      ./build-msi.ps1 -Version 1.8.2
+  Do not call "wix build" directly: the script also makes the default
+  scope per-user, which WiX cannot express for an elevated package.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
 
@@ -45,7 +51,7 @@
     two versions.
   -->
   <?ifndef Version?>
-  <?define Version = "1.8.1"?>
+  <?define Version = "1.8.2"?>
   <?endif?>
 
   <Package Name="YouTubeDiscordPresence"
@@ -59,10 +65,15 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Realitaa/YouTubeDiscordPresence" />
     <Property Id="ARPHELPLINK" Value="https://github.com/Realitaa/YouTubeDiscordPresence" />
 
-    <!-- Removes earlier builds of THIS package. The upstream package is
-         per-user and therefore not found; see the note at the top. -->
+    <!-- Removes the upstream package and earlier builds of this one, in
+         the selected scope; see the note at the top. -->
     <MajorUpgrade Schedule="afterInstallValidate"
                   DowngradeErrorMessage="A newer version of YouTubeDiscordPresence is already installed." />
+
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <Property Id="APPLICATIONFOLDER" Secure="yes" />
+
+    <UIRef Id="YTDPui" />
 
     <MediaTemplate EmbedCab="yes" />
 
@@ -92,6 +103,21 @@
                 Source="main-firefox.json"
                 KeyPath="yes" />
           <RegistryValue Root="HKLM"
+                         Key="SOFTWARE\Mozilla\NativeMessagingHosts\com.ytdp.discord.presence"
+                         Type="string"
+                         Value="[APPLICATIONFOLDER]main-firefox.json" />
+        </Component>
+
+        <!-- Browsers read HKCU before HKLM. The upstream installer writes
+             both and never removes them, so a stale HKCU value would
+             otherwise win when another folder is chosen here. -->
+        <Component Id="cmpCurrentUser" Guid="21A5A203-738D-46C1-ACF7-4BAE20D42150">
+          <RegistryValue Root="HKCU"
+                         Key="SOFTWARE\Google\Chrome\NativeMessagingHosts\com.ytdp.discord.presence"
+                         Type="string"
+                         Value="[APPLICATIONFOLDER]main.json"
+                         KeyPath="yes" />
+          <RegistryValue Root="HKCU"
                          Key="SOFTWARE\Mozilla\NativeMessagingHosts\com.ytdp.discord.presence"
                          Type="string"
                          Value="[APPLICATIONFOLDER]main-firefox.json" />

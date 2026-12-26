@@ -20,8 +20,7 @@ roll back at any time.
 NOTE: this patcher is for people who want to keep their existing
 upstream installation. For a new install, use the MSI instead
 (YouTubeDiscordPresence-Windows-x64.msi on the GitHub Releases page).
-If the upstream version is installed, uninstall it before running the
-MSI; the MSI does not replace it.
+The MSI replaces the upstream version instead of keeping it.
 
 BEFORE YOU START
 ----------------
