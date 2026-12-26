@@ -1,6 +1,6 @@
 name: Build & Release
 
-# - Push a tag like v1.8.1 (or v1.8.1-rc1 for a pre-release) to build every
+# - Push a tag like v1.8.2 (or v1.8.2-rc1 for a pre-release) to build every
 #   platform and publish a GitHub Release with the installers + SHA256SUMS.
 # - Run manually (workflow_dispatch) for a dry run: everything is built and
 #   tested, artifacts are uploaded to the run, but no Release is created.
@@ -251,7 +251,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=""
-          # v1.8.1-rc1 etc. are published as pre-releases.
+          # v1.8.2-rc1 etc. are published as pre-releases.
           case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
