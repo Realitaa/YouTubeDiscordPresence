@@ -43,9 +43,9 @@ function Get-Products {
     $com = New-Object -ComObject WindowsInstaller.Installer
     $get = [Reflection.BindingFlags]::GetProperty
     $found = @{}
-    foreach ($code in $com.GetType().InvokeMember("RelatedProducts", $get, $null, $com, @($UpgradeCode))) {
-        $type = $com.GetType().InvokeMember("ProductInfo", $get, $null, $com, @($code, "AssignmentType"))
-        $found[$code] = if ($type -eq "1") { "machine" } else { "user" }
+    foreach ($code in $com.GetType().InvokeMember("RelatedProducts", $get, $null, $com, [object[]]@([string]$UpgradeCode))) {
+        $type = $com.GetType().InvokeMember("ProductInfo", $get, $null, $com, [object[]]@([string]$code, "AssignmentType"))
+        $found[[string]$code] = if ($type -eq "1") { "machine" } else { "user" }
     }
     $found
 }
