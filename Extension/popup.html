@@ -171,7 +171,7 @@ https://github.com/XFG16/YouTubeDiscordPresence
     <div id="editPresenceOutside" class="pageOutside">
         <div id="editPresenceBody" class="pageBody">
             <span id="returnFromEditPresenceLabel" class="returnBack">&#10006</span>
-            <p class="settingsCategory">APPLICATION SPECIFIC TOGGLES</p>
+            <p class="settingsCategory">APPLICATION SETTINGS</p>
             <p id="enableYouTubeLabel" class="settingsOption">Enable on YouTube
                 <label class="switch">
                     <input type="checkbox">
@@ -187,20 +187,13 @@ https://github.com/XFG16/YouTubeDiscordPresence
                 <span class="switchStatus" style="color: #ff0000;">OFF</span>
             </p>
             <p class="settingsCategory">MISCELLANEOUS</p>
-            <p id="enableVideoButtonLabel" class="settingsOption">Enable video button
-                <label class="switch">
-                    <input type="checkbox">
-                    <span class="slider round"></span>
-                </label>
-                <span class="switchStatus" style="color: #ff0000;">OFF</span>
-            </p>
-            <p id="enableChannelButtonLabel" class="settingsOption">Enable channel button
-                <label class="switch">
-                    <input type="checkbox">
-                    <span class="slider round"></span>
-                </label>
-                <span class="switchStatus" style="color: #ff0000;">OFF</span>
-            </p>
+            <label for="youtubeMusicStatus" class="settingsOption selectRow">Listening status
+                <select id="youtubeMusicStatus" class="settingsSelect">
+                    <option value="title">Song title</option>
+                    <option value="artist">Artist</option>
+                    <option value="titleAndArtist">Song title - artist</option>
+                </select>
+            </label>
             <p id="enablePlayingIconLabel" class="settingsOption">Enable corner icon
                 <!-- TEXT CHANGED FROM "Enable playing icon" TO "Enable corner icon" -->
                 <label class="switch">
@@ -223,6 +216,13 @@ https://github.com/XFG16/YouTubeDiscordPresence
                 </label>
                 <span class="switchStatus" style="color: #ff0000;">OFF</span>
             </p>
+            <p class="settingsCategory">ADVANCED</p>
+            <label for="discordAccountId" class="settingsOption selectRow">Connected Discord clients
+                <select id="discordAccountId" class="settingsSelect" aria-describedby="discordAccountHelp" disabled>
+                    <option value="">All clients</option>
+                </select>
+            </label>
+            <p id="discordAccountHelp" class="settingsHelp" hidden></p>
         </div>
     </div>
     <div id="versionInfo">
