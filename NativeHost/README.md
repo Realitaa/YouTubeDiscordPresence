@@ -121,15 +121,17 @@ JSON
 Same JSON files under
 `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/` and
 `~/Library/Application Support/Mozilla/NativeMessagingHosts/`.
-Not yet E2E-tested on macOS.
+Built and tested by CI; not yet tried on a real Mac.
 
 ### Windows
 
 Registration uses the registry keys
 `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.ytdp.discord.presence`
 (and the Firefox equivalent), whose default value is the path to the
-manifest JSON. Packaging this binary into an `.msi` installer is future
-work; the Windows runtime is not E2E-tested yet.
+manifest JSON. The `.msi` installer registers the same names under `HKLM`;
+see [`packaging/windows/README.md`](packaging/windows/README.md). The host
+is tested on Windows through the patcher. The `.msi` is only tested by CI
+(install and uninstall).
 
 ## Run
 
@@ -147,7 +149,6 @@ All diagnostics go to stderr. Stdout carries protocol bytes only.
 | Popup says “Desktop: Not connected” | Registration file exists at the path above, `path` points at an executable binary, and the browser was restarted after installing it. |
 | Popup shows a red “Incompatible operating system” banner | Cosmetic and expected on every non-Windows OS: the extension popup hard-codes that banner for `info.os != "win"`. It does not block anything. |
 | No presence while a video plays | Video must actually be playing (not paused), the tab visible enough for the content script to run, no ad break showing. Presence appears only during playback and clears on pause/idle. |
-| Presence shows for others but not on your own profile buttons | Known Discord limitation: Listen Along / View Channel buttons are hidden on your own profile. |
 | Nothing happens at all | Discord desktop must be running and logged in with activity sharing on. Restarting Discord clears wedged IPC state. |
 
 ## Documentation

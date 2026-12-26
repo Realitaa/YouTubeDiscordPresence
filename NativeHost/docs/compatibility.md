@@ -142,8 +142,8 @@ Not tested / limitations:
   with the Rust binary under the same name, and presence showed in
   Discord. Memory use in Task Manager (several snapshots) was 0.3–0.5 MB
   private working set, against roughly 10–19 MB for the Node host. The
-  `.msi` installer is built by CI; its install path has not been verified
-  separately.
+  `.msi` installer is built, installed and uninstalled by CI, but has not
+  been tried on a real machine, including as an upgrade.
 - macOS: CI builds and runs the tests on a macOS runner, and they pass.
   Socket discovery relies on PresenceForge's `$TMPDIR` handling. No macOS
   device has run presence end to end yet.

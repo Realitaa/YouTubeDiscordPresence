@@ -48,7 +48,10 @@ If you've already downloaded the extension, **skip the first step!**
      On macOS, if `Install.command` is blocked, right-click it and choose
      **Open**, or run `sh macos/install.sh` in Terminal.
    - Details and building from source: [`NativeHost/README.md`](NativeHost/README.md).
-   - **Note:** Linux is verified; Windows/macOS packages are built by CI but not E2E-tested yet.
+   - **Tested so far:** Linux, and Windows through the patcher, with a real
+     browser and Discord. CI installs and uninstalls the Windows MSI, but
+     upgrading an upstream MSI install has not been tried on a real machine.
+     macOS is only built and tested by CI.
 
 Still confused? Watch the **installation tutorial** on YouTube using [**<ins>this link</ins>**](https://www.youtube.com/watch?v=BWPNqPGFyL4).
 
