@@ -38,7 +38,7 @@ If you've already downloaded the extension, **skip the first step!**
 
    | OS | Download | How |
    |---|---|---|
-   | Windows | `YouTubeDiscordPresence-Windows-x64.msi` | Run it (one UAC prompt). It also upgrades an existing upstream install in place. |
+   | Windows | `YouTubeDiscordPresence-Windows-x64.msi` | Uninstall the upstream version first if you have it, then run this (one UAC prompt). |
    | Windows (keep upstream install) | `YouTubeDiscordPresence-Windows-Patcher.zip` | Extract, run `ApplyPatch.bat`. `Rollback.bat` restores the original. |
    | Linux | `YouTubeDiscordPresence-Linux-x64.tar.gz` | `tar xzf ...`, then `sh YouTubeDiscordPresence-Linux-x64/install.sh` |
    | macOS (Apple Silicon + Intel) | `YouTubeDiscordPresence-macOS-universal.tar.gz` | Extract, then run `macos/install.sh` (or open `macos/Install.command`). |

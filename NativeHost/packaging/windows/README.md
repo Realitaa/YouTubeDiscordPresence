@@ -4,18 +4,19 @@ Drop-in replacement for the historical installer (`.vdproj`, commit
 `176eadc`), rebuilt with the WiX Toolset because the Visual Studio
 Installer Project format is deprecated. It installs the Rust host
 under the **same name, location, registry keys and UpgradeCode** as
-the upstream Node.js host, so installing it over an existing upstream
-install is a normal MSI major upgrade: no uninstall, no regedit.
+the upstream Node.js host. It does not upgrade an upstream install,
+which must be uninstalled first (see below).
 
 | Aspect | Historical (.vdproj, Node host) | This package (WiX, Rust host) |
 |---|---|---|
 | Binary | `YTDPwin.exe` (`pkg` node14-win) | `YTDPwin.exe` (cargo `youtubediscordpresence-host.exe`, installed under the upstream name) |
+| Scope | Per-user (`InstallAllUsers = FALSE`) | Per-machine |
 | Install dir | `C:\Program Files\YouTubeDiscordPresence` (admin) | same |
 | Registry | HKLM Chrome + Mozilla `NativeMessagingHosts` | same |
 | Registry cleanup on uninstall | **No** (`DeleteAtUninstall=FALSE`) | Yes (WiX default removes the values) |
 | Manifest `path` | `"YTDPwin.exe"` (relative) | same |
 | UpgradeCode | `{E382DBD1-8EDE-47B6-A376-403178519F67}` | same |
-| ProductVersion | `1.8.0` | from the release tag (must be > `1.8.0`; default `1.8.1`) |
+| ProductVersion | `1.8.0` | from the release tag (must increase every release; default `1.8.1`) |
 | Prerequisites | .NET Framework 4.7.2 bootstrapper | None |
 
 `ProductVersion` is the **package** version only. The Native Host
@@ -23,16 +24,24 @@ protocol version stays `1.8.0` (`Cargo.toml`, `NATIVE_VERSION`); the
 extension only requires `>= REQUIRED_NATIVE_VERSION` (`1.8.0`). The
 two are independent and must not be auto-synchronized.
 
-Per-machine install needs administrator rights (one UAC prompt), as
-the historical installer did.
+Per-machine install needs administrator rights (one UAC prompt). The
+upstream installer is per-user.
 
-## Upgrading an existing upstream install
+## Moving from an upstream install
 
-Just run the MSI. Because UpgradeCode, scope and install folder match
-the upstream package and the new `ProductVersion` is higher, Windows
-Installer removes the old package and installs this one. If you would
-rather keep the upstream installation untouched, use the patcher
-(`../windows-patch/`) instead.
+The MSI does **not** replace an upstream install. The upstream package is
+per-user and this one is per-machine, and Windows Installer never upgrades
+across scopes, even with the same UpgradeCode. Running it anyway leaves two
+entries in Installed apps that share one folder, and uninstalling either
+one can delete the files of the other.
+
+1. Uninstall the upstream YouTubeDiscordPresence from Installed apps.
+2. Run this MSI.
+
+If both are already installed, uninstall both and run this MSI again.
+
+To keep the upstream installation, use the patcher (`../windows-patch/`)
+instead.
 
 ## Build the MSI (on Windows)
 
@@ -65,10 +74,9 @@ and installs it as `YTDPwin.exe`.
    activity on): presence appears. Pause: presence clears.
 6. Close Discord, reopen it: presence recovers without restarting
    browser or reinstalling.
-7. On a machine with the **upstream** MSI installed, run this MSI:
-   upgrade completes without uninstalling first; no stale
-   `WOW6432Node` Native Messaging keys remain (check with regedit);
-   the extension still connects.
+7. On a machine that had the **upstream** MSI: uninstall it, run this
+   MSI, and confirm there is one entry in Installed apps and the
+   extension connects.
 8. Install a newer build over this one: binary replaced, manifests
    intact, no duplicate registry values.
 9. Uninstall: registry values and install folder removed.

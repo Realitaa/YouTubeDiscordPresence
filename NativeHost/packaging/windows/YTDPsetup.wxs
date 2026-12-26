@@ -5,13 +5,16 @@
   Drop-in replacement for the historical Visual Studio Installer
   Project (Host/YTDPsetup/YTDPsetup.vdproj, commit 176eadc) that
   installed the Node.js host (YTDPwin.exe). This package installs the
-  Rust native host under the SAME file name, in the SAME per-machine
-  location, with the SAME UpgradeCode and registry keys, so running it
-  on a machine that has the upstream MSI performs a normal MSI major
-  upgrade: no manual uninstall and no regedit.
+  Rust native host under the SAME file name, in the SAME folder, with
+  the SAME UpgradeCode and registry keys.
+
+  It does NOT upgrade an upstream install: the upstream package is
+  per-user (InstallAllUsers = FALSE) and this one is per-machine, so
+  Windows Installer skips it ("Related install ... is per-user.
+  Skipping"). Users must uninstall the upstream package first.
 
   Matches the historical installer:
-    * Per-machine install to C:\Program Files\YouTubeDiscordPresence
+    * Installs to C:\Program Files\YouTubeDiscordPresence
       (needs administrator rights; Windows shows one UAC prompt).
     * Native Messaging registered under HKLM for Chrome and Mozilla.
     * Same UpgradeCode, host name com.ytdp.discord.presence,
@@ -19,6 +22,7 @@
       (the manifest `path` is relative to the manifest directory).
 
   Differences:
+    * Per-machine instead of per-user scope.
     * .vdproj (deprecated, requires Visual Studio) -> WiX .wxs.
     * Registry values are removed on uninstall (the historical
       .vdproj used DeleteAtUninstall=FALSE).
@@ -36,8 +40,8 @@
     release tag). It is NOT the Native Host protocol version: the
     host reports 1.8.0 (Cargo.toml, NATIVE_VERSION in src/app.rs) and
     the extension only requires >= REQUIRED_NATIVE_VERSION ("1.8.0").
-    It MUST be greater than the upstream package version (1.8.0) so
-    MajorUpgrade treats this package as newer. Do not synchronize the
+    It MUST increase with every release so MajorUpgrade replaces the
+    previous build of this package. Do not synchronize the
     two versions.
   -->
   <?ifndef Version?>
@@ -55,9 +59,8 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Realitaa/YouTubeDiscordPresence" />
     <Property Id="ARPHELPLINK" Value="https://github.com/Realitaa/YouTubeDiscordPresence" />
 
-    <!-- Same product line and same scope as the upstream MSI: this
-         removes the upstream package (and earlier builds of this one)
-         when a newer version is installed. -->
+    <!-- Removes earlier builds of THIS package. The upstream package is
+         per-user and therefore not found; see the note at the top. -->
     <MajorUpgrade Schedule="afterInstallValidate"
                   DowngradeErrorMessage="A newer version of YouTubeDiscordPresence is already installed." />
 

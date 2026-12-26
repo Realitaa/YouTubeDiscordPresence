@@ -143,8 +143,9 @@ Not tested / limitations:
   Discord. Memory use in Task Manager (several snapshots) was 0.3–0.5 MB
   private working set, against roughly 10–19 MB for the Node host. The
   `.msi` installer also works on that machine, and CI installs and
-  uninstalls it on every build. Upgrading an upstream `.msi` install in
-  place is not separately confirmed.
+  uninstalls it on every build. It does not replace an upstream `.msi`
+  install, which must be uninstalled first (per-user versus per-machine
+  scope; see `packaging/windows/README.md`).
 - macOS: CI builds and runs the tests on a macOS runner, and they pass.
   Socket discovery relies on PresenceForge's `$TMPDIR` handling. No macOS
   device has run presence end to end yet.
