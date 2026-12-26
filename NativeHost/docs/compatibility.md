@@ -128,13 +128,13 @@ Not tested / limitations:
 
 - Discord kill/restart cycle live: reconnect-once is implemented, but a
   full restart E2E against a user's running Discord was not performed.
-- Windows: named pipes are supported by the underlying library, but
-  registry registration and packaging (an `.msi` installer) are not
-  done yet; Windows E2E remains future work.
+- Windows: tested by the fork's maintainer on a dual-boot machine
+  (memory use measured against the Node host). The `.msi` installer is
+  built by CI; its install path has not been verified separately.
 - macOS: socket discovery relies on PresenceForge's `$TMPDIR`
   handling; no macOS E2E run yet.
 - Firefox E2E: registration follows the documented manifest shape;
   Chrome/Chromium E2E is the verified path.
-- Flatpak/Snap Discord: discovery enumerates those directories and the
-  host runs unsandboxed as a native-messaging host; visibility verified
-  only for the standard `.deb` install so far.
+- Discord installed as `.deb`, Flatpak, or Snap: discovery enumerates
+  each of those directories, and the host runs unsandboxed as a
+  native-messaging host. All three verified by the fork's maintainer.
