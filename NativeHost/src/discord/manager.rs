@@ -23,12 +23,16 @@
 //!   replayed to it immediately, so presence returns after a Discord
 //!   relaunch without waiting for the extension. `clear()` empties the
 //!   slot, so a cleared presence is never resurrected by replay.
-//! - The 10-second rediscovery cadence is approximated by starting a
-//!   scan at message boundaries when the interval has elapsed —
-//!   matching the extension's ~1s update cadence during playback.
+//! - `tick()` drives discovery, replay and liveness probes from the main
+//!   loop's timer. The extension only sends on changes, so nothing here
+//!   may depend on a message arriving.
+//!
+//! Account selection: every send goes through `deliver`, which asks
+//! `target_activity` what that endpoint's account should show. The
+//! account is re-checked after each reconnect or mid-connection READY.
 
 use std::collections::HashSet;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use presenceforge::{DiscoveredPipe, IpcConnection};
@@ -36,11 +40,45 @@ use serde_json::{json, Value};
 
 use crate::activity::Activity;
 
-use super::client::{set_activity_on, Endpoint, CONNECT_TIMEOUT_MS};
+use super::client::{DiscordUser, Endpoint, SendError, CONNECT_TIMEOUT_MS};
 use super::debug_log;
 
 /// How often endpoint discovery reruns at message boundaries.
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How long a connection may stay quiet before `tick` probes it.
+const PROBE_INTERVAL: Duration = Duration::from_secs(10);
+
+/// What `user`'s client should show: the latest activity, or nothing if
+/// another account is selected (an unknown account never matches).
+fn target_activity<'a>(
+    latest: Option<&'a Activity>,
+    selected: Option<&str>,
+    user: Option<&DiscordUser>,
+) -> Option<&'a Activity> {
+    match selected {
+        Some(id) if user.map(|u| u.id.as_str()) != Some(id) => None,
+        _ => latest,
+    }
+}
+
+/// Bring one endpoint to its target state, skipping a clear when nothing
+/// is shown. If Discord announces another account during the exchange and
+/// that account must not show the activity, it is cleared again.
+fn deliver(
+    endpoint: &mut Endpoint,
+    latest: Option<&Activity>,
+    selected: Option<&str>,
+) -> Result<(), SendError> {
+    let target = target_activity(latest, selected, endpoint.user());
+    if target.is_some() {
+        endpoint.send(target)?;
+    }
+    if target_activity(latest, selected, endpoint.user()).is_none() && endpoint.has_presence() {
+        endpoint.send(None)?;
+    }
+    Ok(())
+}
 
 /// Which Discord application identity the presence is shown under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,14 +104,22 @@ impl AppKind {
     }
 }
 
+/// Finds candidate Discord endpoints; runs on a worker thread.
+type Discovery = Arc<dyn Fn() -> Vec<DiscoveredPipe> + Send + Sync>;
+
 /// Owns every Discord endpoint connection and the current application.
 pub struct PresenceManager {
+    discovery: Discovery,
     endpoints: Vec<Endpoint>,
     current_app: AppKind,
     last_discovery: Instant,
     /// Latest activity received from the extension, replayed to every
     /// endpoint that connects afterwards. `None` after a clear/idle.
     last_activity: Option<Activity>,
+    /// Account id that alone receives presence; `None` = every client.
+    selected_account: Option<String>,
+    /// Account list last handed to the extension.
+    reported_accounts: Vec<DiscordUser>,
     /// In-flight discovery scan, if any. At most one.
     discovery_rx: Option<mpsc::Receiver<Vec<DiscoveredPipe>>>,
     /// Timestamp the in-flight scan started (for timeout logging).
@@ -82,16 +128,28 @@ pub struct PresenceManager {
 
 impl PresenceManager {
     pub fn new() -> Self {
+        Self::with_discovery(IpcConnection::discover_pipes)
+    }
+
+    /// Like [`Self::new`] with another endpoint source. PresenceForge
+    /// always scans the user's real runtime directory, so tests use this
+    /// to stay away from a running Discord.
+    pub fn with_discovery(
+        discovery: impl Fn() -> Vec<DiscoveredPipe> + Send + Sync + 'static,
+    ) -> Self {
         // Intentionally no discovery here: `main` must enter the
         // native-messaging read loop immediately so a version query is
         // answered even if Discord is absent or slow to handshake.
-        // `fan_out` starts discovery before the first presence push,
-        // and the 10s boundary keeps later scans fresh.
+        // The first `tick`/`fan_out` starts discovery, and the 10s
+        // interval keeps later scans fresh.
         Self {
+            discovery: Arc::new(discovery),
             endpoints: Vec::new(),
             current_app: AppKind::YouTube,
             last_discovery: Instant::now() - DISCOVERY_INTERVAL,
             last_activity: None,
+            selected_account: None,
+            reported_accounts: Vec::new(),
             discovery_rx: None,
             discovery_started: None,
         }
@@ -107,7 +165,85 @@ impl PresenceManager {
         self.last_activity.as_ref()
     }
 
-    #[allow(dead_code)]
+    /// Restrict presence to one Discord account (`None` or empty = all).
+    /// Takes effect on the next `update`/`switch_app`.
+    pub fn select_account(&mut self, id: Option<&str>) {
+        self.selected_account = id.filter(|id| !id.is_empty()).map(str::to_string);
+    }
+
+    /// Accounts behind the live connections, one entry per account.
+    pub fn accounts(&self) -> Vec<DiscordUser> {
+        let mut accounts: Vec<DiscordUser> = Vec::new();
+        for user in self.endpoints.iter().filter_map(Endpoint::user) {
+            if !accounts.iter().any(|known| known.id == user.id) {
+                accounts.push(user.clone());
+            }
+        }
+        accounts
+    }
+
+    /// Accounts for an explicit request; counts as reported.
+    pub fn report_accounts(&mut self) -> Vec<DiscordUser> {
+        self.reported_accounts = self.accounts();
+        self.reported_accounts.clone()
+    }
+
+    /// The account list, if it changed since it was last reported.
+    pub fn take_account_change(&mut self) -> Option<Vec<DiscordUser>> {
+        (self.accounts() != self.reported_accounts).then(|| self.report_accounts())
+    }
+
+    /// Periodic work, independent of incoming messages: collect
+    /// background results, rediscover, and probe quiet connections.
+    pub fn tick(&mut self) {
+        self.poll_background();
+        let interval = if self.last_activity.is_some() && self.connected_count() == 0 {
+            Self::RECOVERY_INTERVAL
+        } else {
+            DISCOVERY_INTERVAL
+        };
+        if self.last_discovery.elapsed() >= interval && !self.has_inflight_discovery() {
+            self.begin_discovery();
+        }
+        self.probe_quiet_endpoints();
+    }
+
+    /// PresenceForge has no disconnect event, so a closed Discord is only
+    /// noticed by talking to it. Re-send what each quiet endpoint should
+    /// already be showing; dead connections are dropped for discovery.
+    fn probe_quiet_endpoints(&mut self) {
+        for endpoint in &mut self.endpoints {
+            if !endpoint.is_connected() || endpoint.idle_for() < PROBE_INTERVAL {
+                continue;
+            }
+            let latest = self.last_activity.as_ref();
+            let selected = self.selected_account.as_deref();
+            // An endpoint showing nothing is probed with a clear, which may
+            // reveal that its account became the selected one.
+            let mut result = Ok(());
+            if target_activity(latest, selected, endpoint.user()).is_none() {
+                result = endpoint.send(None);
+            }
+            if result.is_ok() {
+                result = deliver(endpoint, latest, selected);
+            }
+            match result {
+                Ok(()) => {}
+                Err(SendError::Rejected(e)) => {
+                    debug_log(&format!(
+                        "pipe {} probe rejected: {e}",
+                        endpoint.pipe_number
+                    ));
+                }
+                Err(SendError::Connection(e)) => {
+                    debug_log(&format!("pipe {} is gone: {e}", endpoint.pipe_number));
+                    endpoint.drop_client();
+                }
+            }
+        }
+        self.prune_disconnected();
+    }
+
     fn has_inflight_discovery(&self) -> bool {
         self.discovery_rx.is_some()
     }
@@ -120,10 +256,10 @@ impl PresenceManager {
             return false;
         }
         let (tx, rx) = mpsc::channel::<Vec<DiscoveredPipe>>();
+        let discovery = Arc::clone(&self.discovery);
         debug_log("discovery started");
         std::thread::spawn(move || {
-            let pipes = IpcConnection::discover_pipes();
-            let _ = tx.send(pipes);
+            let _ = tx.send(discovery());
         });
         self.discovery_rx = Some(rx);
         self.discovery_started = Some(Instant::now());
@@ -271,34 +407,17 @@ impl PresenceManager {
             }
         }
         // Replay the latest activity to endpoints that just connected.
-        // Borrows: take the snapshot first, then push per endpoint.
-        if !newly_connected.is_empty() {
-            if let Some(activity) = self.last_activity.clone() {
-                for idx in newly_connected {
-                    let endpoint = &mut self.endpoints[idx];
-                    if let Some(mut client) = endpoint.take_client() {
-                        match set_activity_on(&mut client, Some(&activity)) {
-                            Ok(()) => {
-                                debug_log(&format!(
-                                    "replayed last activity to pipe {}",
-                                    endpoint.pipe_number
-                                ));
-                                endpoint.restore_client(client);
-                            }
-                            Err(e) => {
-                                eprintln!(
-                                    "[ytdp-host] pipe {} replay failed: {e}; \
-                                     will retry via next fan-out/reconnect",
-                                    endpoint.pipe_number
-                                );
-                                // Keep the client: it handshaked fine;
-                                // the next fan_out (or its reconnect-once)
-                                // re-sends the current activity.
-                                endpoint.restore_client(client);
-                            }
-                        }
-                    }
-                }
+        // On failure keep the client: it handshaked fine, and the next
+        // fan-out or probe retries it.
+        for idx in newly_connected {
+            let endpoint = &mut self.endpoints[idx];
+            let latest = self.last_activity.as_ref();
+            match deliver(endpoint, latest, self.selected_account.as_deref()) {
+                Ok(()) => debug_log(&format!("pipe {} synchronised", endpoint.pipe_number)),
+                Err(e) => eprintln!(
+                    "[ytdp-host] pipe {} replay failed: {e}; will retry",
+                    endpoint.pipe_number
+                ),
             }
         }
         self.prune_disconnected();
@@ -371,6 +490,14 @@ impl PresenceManager {
         }
     }
 
+    fn activity_for(&self, endpoint: &Endpoint) -> Option<&Activity> {
+        target_activity(
+            self.last_activity.as_ref(),
+            self.selected_account.as_deref(),
+            endpoint.user(),
+        )
+    }
+
     fn connected_count(&self) -> usize {
         self.endpoints.iter().filter(|e| e.is_connected()).count()
     }
@@ -393,9 +520,10 @@ impl PresenceManager {
             .retain(|e| e.is_connected() || e.has_pending_connect());
     }
 
-    /// Fan an activity out to every endpoint. On a per-endpoint
-    /// connection failure, try PresenceForge's reconnect once and replay
-    /// (mirrors single retry layer). Returns per-endpoint errors.
+    /// Bring every endpoint to its target state for `last_activity`.
+    /// On a per-endpoint failure, reconnect once and retry. Endpoints to
+    /// clear go first, so presence never shows on two accounts at once.
+    /// Returns per-endpoint errors.
     ///
     /// Never blocks on discovery/connect: background results are
     /// collected first, a scan is started if due, and endpoints still
@@ -407,7 +535,7 @@ impl PresenceManager {
     /// within a couple of update messages, not after 10 s.
     const RECOVERY_INTERVAL: Duration = Duration::from_secs(2);
 
-    fn fan_out(&mut self, activity: Option<&Activity>) -> Vec<(u8, String)> {
+    fn fan_out(&mut self) -> Vec<(u8, String)> {
         self.poll_background();
         self.maybe_discover();
         if self.connected_count() == 0 && !self.has_inflight_discovery() {
@@ -423,42 +551,29 @@ impl PresenceManager {
         // Collect again in case a scan finished instantly.
         self.poll_background();
         let mut errors = Vec::new();
-        for endpoint in &mut self.endpoints {
-            if endpoint.has_pending_connect() {
-                debug_log(&format!(
-                    "pipe {} still connecting; skipping fan-out this round",
-                    endpoint.pipe_number
-                ));
-                continue;
-            }
-            let Some(mut client) = endpoint.take_client() else {
+        let latest = self.last_activity.as_ref();
+        let selected = self.selected_account.as_deref();
+        let (clearing, showing): (Vec<_>, Vec<_>) = self
+            .endpoints
+            .iter_mut()
+            .filter(|e| e.is_connected())
+            .partition(|e| target_activity(latest, selected, e.user()).is_none());
+        for endpoint in clearing.into_iter().chain(showing) {
+            let Err(first) = deliver(endpoint, latest, selected) else {
                 continue;
             };
             let pipe = endpoint.pipe_number;
-            let path = endpoint.path.clone();
-            match set_activity_on(&mut client, activity) {
-                Ok(()) => {
-                    endpoint.restore_client(client);
-                }
-                Err(first) => match client.reconnect() {
-                    Ok(_) => match set_activity_on(&mut client, activity) {
-                        Ok(()) => {
-                            endpoint.restore_client(client);
-                        }
-                        Err(e) => {
-                            eprintln!("[ytdp-host] pipe {pipe} retry failed: {e}");
-                            errors.push((pipe, format!("{first}; retry: {e}")));
-                            endpoint.restore_client(client);
-                        }
-                    },
-                    Err(e) => {
-                        eprintln!("[ytdp-host] pipe {pipe} ({path}) reconnect failed: {e}");
-                        errors.push((pipe, format!("{first}; reconnect: {e}")));
-                        // Client stays dropped: endpoint is disconnected
-                        // and pruned below (unless a connect is in
-                        // flight), so later discovery retries it.
-                    }
-                },
+            // A failed reconnect leaves the endpoint disconnected; it is
+            // pruned below so later discovery retries it.
+            let retry = endpoint
+                .reconnect()
+                .map_err(|e| format!("reconnect: {e}"))
+                .and_then(|()| {
+                    deliver(endpoint, latest, selected).map_err(|e| format!("retry: {e}"))
+                });
+            if let Err(e) = retry {
+                eprintln!("[ytdp-host] pipe {pipe} ({}) {e}", endpoint.path);
+                errors.push((pipe, format!("{first}; {e}")));
             }
         }
         self.prune_disconnected();
@@ -473,13 +588,18 @@ impl PresenceManager {
     /// raced connection loss.
     pub fn update(&mut self, activity: &Activity) -> Result<(), String> {
         self.last_activity = Some(activity.clone());
-        let errors = self.fan_out(Some(activity));
+        let errors = self.fan_out();
         if self.connected_count() == 0 && errors.is_empty() {
             // Nothing connected yet (Discord down or still connecting):
             // activity is kept for replay once an endpoint connects.
             return Err("NO_CLIENTS_CONNECTED".to_string());
         }
-        if errors.len() == self.connected_count() && !errors.is_empty() {
+        let delivered = self.endpoints.iter().any(|e| {
+            e.is_connected()
+                && self.activity_for(e).is_some()
+                && !errors.iter().any(|(pipe, _)| *pipe == e.pipe_number)
+        });
+        if !delivered && !errors.is_empty() {
             return Err(format_errors(&errors));
         }
         if errors.is_empty() {
@@ -491,15 +611,13 @@ impl PresenceManager {
     /// Clear presence everywhere and forget the replay baseline, so a
     /// later reconnect never resurrects the cleared activity.
     pub fn clear(&mut self) {
-        self.last_activity = None;
         self.clear_connected();
     }
 
-    /// Send `activity: null` to connected endpoints only (used by the
-    /// app-switch path, where the baseline is about to be replaced by
-    /// the new activity rather than forgotten).
+    /// Drop the baseline and clear endpoints that show an activity.
     fn clear_connected(&mut self) {
-        let errors = self.fan_out(None);
+        self.last_activity = None;
+        let errors = self.fan_out();
         if self.endpoints.is_empty() || errors.is_empty() {
             log_success("PRESENCE_CLEARED");
         } else if errors.len() == self.connected_count() {
@@ -554,8 +672,8 @@ impl PresenceManager {
             endpoint.cancel_pending_connect();
         }
         for endpoint in &mut self.endpoints {
-            if let Some(client) = endpoint.client.as_mut() {
-                let _ = set_activity_on(client, None);
+            if endpoint.has_presence() {
+                let _ = endpoint.send(None);
             }
         }
         for endpoint in &mut self.endpoints {
@@ -636,7 +754,7 @@ mod tests {
         // An endpoint whose client is None because connect is still
         // running must NOT be pruned — pruning it was one half of the
         // relaunch bug (recovery candidate thrown away).
-        let mut manager = PresenceManager::new();
+        let mut manager = PresenceManager::with_discovery(Vec::new);
         let mut connecting = Endpoint::new("/tmp/discord-ipc-0".into(), 0);
         connecting.begin_connect("app");
         let dead = Endpoint::new("/tmp/discord-ipc-1".into(), 1);
@@ -653,7 +771,7 @@ mod tests {
 
     #[test]
     fn clear_forgets_replay_baseline_and_update_sets_it() {
-        let mut manager = PresenceManager::new();
+        let mut manager = PresenceManager::with_discovery(Vec::new);
         assert!(manager.last_activity().is_none());
         let activity = Activity {
             details: Some("baseline".into()),

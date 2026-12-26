@@ -131,9 +131,9 @@ fn frame_from(opcode: u32, payload: &Value) -> Frame {
     }
 }
 
-fn reply_for(opcode: u32, payload: &Value) -> Value {
+fn reply_for(opcode: u32, payload: &Value, user_id: &str) -> Value {
     if opcode == 0 {
-        json!({"cmd": "DISPATCH", "data": {"v": 1, "config": {}, "user": {"id": "1", "username": "fake"}}, "evt": "READY", "nonce": null})
+        json!({"cmd": "DISPATCH", "data": {"v": 1, "config": {}, "user": {"id": user_id, "username": format!("user{user_id}")}}, "evt": "READY", "nonce": null})
     } else {
         let nonce = payload.get("nonce").cloned().unwrap_or(Value::Null);
         json!({"cmd": "SET_ACTIVITY", "data": {}, "evt": null, "nonce": nonce})
@@ -159,6 +159,11 @@ mod unix_fake {
 
     impl FakeDiscord {
         pub fn start(path: PathBuf) -> Self {
+            Self::start_as(path, "1")
+        }
+
+        /// A Discord client logged in as `user_id`.
+        pub fn start_as(path: PathBuf, user_id: &'static str) -> Self {
             let _ = std::fs::remove_file(&path);
             let listener = UnixListener::bind(&path).expect("bind fake discord socket");
             listener
@@ -185,7 +190,7 @@ mod unix_fake {
                                 thread_streams.lock().unwrap().push(clone);
                             }
                             let l = thread_log.clone();
-                            std::thread::spawn(move || serve_conn(stream, l));
+                            std::thread::spawn(move || serve_conn(stream, l, user_id));
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(5));
@@ -215,7 +220,7 @@ mod unix_fake {
         }
     }
 
-    fn serve_conn(mut stream: UnixStream, log: Arc<FrameLog>) {
+    fn serve_conn(mut stream: UnixStream, log: Arc<FrameLog>, user_id: &str) {
         let mut header = [0u8; 8];
         loop {
             if stream.read_exact(&mut header).is_err() {
@@ -229,7 +234,7 @@ mod unix_fake {
             }
             let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             log.push(frame_from(opcode, &payload));
-            let reply = reply_for(opcode, &payload);
+            let reply = reply_for(opcode, &payload, user_id);
             let raw = serde_json::to_vec(&reply).unwrap();
             let mut out = Vec::new();
             out.extend_from_slice(&1u32.to_le_bytes());
@@ -490,7 +495,7 @@ mod win_fake {
             }
             let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             log.push(frame_from(opcode, &payload));
-            let reply = reply_for(opcode, &payload);
+            let reply = reply_for(opcode, &payload, "1");
             let raw = serde_json::to_vec(&reply).unwrap();
             let mut out = Vec::new();
             out.extend_from_slice(&1u32.to_le_bytes());
@@ -535,10 +540,7 @@ fn unix_relaunch_recovers_with_continuous_updates_and_replay() {
         "unix socket path too long for sun_path: {}",
         fake_path.display()
     );
-    let prev = std::env::var("XDG_RUNTIME_DIR").ok();
-    std::env::set_var("XDG_RUNTIME_DIR", &dir);
-
-    let mut manager = PresenceManager::new();
+    let mut manager = manager_for(&[&fake_path]);
 
     // Phase 1: up, connect, activity delivered.
     let server = unix_fake::FakeDiscord::start(fake_path.clone());
@@ -619,11 +621,260 @@ fn unix_relaunch_recovers_with_continuous_updates_and_replay() {
     );
     server3.stop();
 
-    match prev {
-        Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
-        None => std::env::remove_var("XDG_RUNTIME_DIR"),
-    }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Manager that only ever looks at the given sockets.
+#[cfg(unix)]
+fn manager_for(paths: &[&std::path::Path]) -> PresenceManager {
+    let paths: Vec<_> = paths.iter().map(|p| p.to_path_buf()).collect();
+    PresenceManager::with_discovery(move || {
+        paths
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| std::os::unix::net::UnixStream::connect(path).is_ok())
+            .map(|(i, path)| presenceforge::DiscoveredPipe {
+                pipe_number: i as u8,
+                path: path.display().to_string(),
+            })
+            .collect()
+    })
+}
+
+#[cfg(unix)]
+mod account_selection {
+    use super::unix_fake::FakeDiscord;
+    use super::*;
+    use std::path::PathBuf;
+    use youtube_discord_presence_host::app;
+
+    /// Two socket paths in a directory of their own (short: see above).
+    struct Sockets(PathBuf, PathBuf, PathBuf);
+
+    impl Sockets {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("ytdp-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir.join("a"), dir.join("b"), dir)
+        }
+        fn manager(&self) -> PresenceManager {
+            manager_for(&[&self.0, &self.1])
+        }
+    }
+
+    impl Drop for Sockets {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.2);
+        }
+    }
+
+    fn ids(manager: &PresenceManager) -> Vec<String> {
+        let mut ids: Vec<_> = manager.accounts().into_iter().map(|u| u.id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Run only the timer path until `ids` are connected.
+    fn tick_until_accounts(manager: &mut PresenceManager, want: &[&str]) {
+        let ok = wait_until(
+            || {
+                manager.tick();
+                ids(manager) == want
+            },
+            Duration::from_secs(25),
+        );
+        assert!(ok, "wanted accounts {want:?}, have {:?}", ids(manager));
+    }
+
+    #[test]
+    fn only_the_selected_account_shows_presence() {
+        let sockets = Sockets::new("sel");
+        let a = FakeDiscord::start_as(sockets.0.clone(), "1");
+        let b = FakeDiscord::start_as(sockets.1.clone(), "2");
+        let mut manager = sockets.manager();
+        tick_until_accounts(&mut manager, &["1", "2"]);
+
+        manager.update(&activity("everyone")).unwrap();
+        assert!(a.log.has_set_activity_with_state("everyone"));
+        assert!(b.log.has_set_activity_with_state("everyone"));
+
+        manager.select_account(Some("2"));
+        manager.update(&activity("only-b")).unwrap();
+        assert_eq!(a.log.clear_count(), 1, "deselected account is cleared");
+        assert!(!a.log.has_set_activity_with_state("only-b"));
+        assert!(b.log.has_set_activity_with_state("only-b"));
+
+        manager.select_account(Some("1"));
+        manager.update(&activity("only-a")).unwrap();
+        assert!(a.log.has_set_activity_with_state("only-a"));
+        assert!(!b.log.has_set_activity_with_state("only-a"));
+        assert_eq!(b.log.clear_count(), 1);
+
+        manager.select_account(Some(""));
+        manager.update(&activity("all-again")).unwrap();
+        assert!(a.log.has_set_activity_with_state("all-again"));
+        assert!(b.log.has_set_activity_with_state("all-again"));
+        a.stop();
+        b.stop();
+    }
+
+    #[test]
+    fn offline_selected_account_gets_presence_back_without_leaking() {
+        let sockets = Sockets::new("off");
+        let a = FakeDiscord::start_as(sockets.0.clone(), "1");
+        let mut manager = sockets.manager();
+        tick_until_accounts(&mut manager, &["1"]);
+
+        manager.select_account(Some("2"));
+        assert!(manager.update(&activity("for-b")).is_ok());
+        assert_eq!(a.log.set_activity_count(), 0);
+
+        // No further message arrives; the timer alone must deliver it.
+        let b = FakeDiscord::start_as(sockets.1.clone(), "2");
+        tick_until_accounts(&mut manager, &["1", "2"]);
+        assert!(b.log.has_set_activity_with_state("for-b"));
+        assert!(!a.log.has_set_activity_with_state("for-b"));
+        a.stop();
+        b.stop();
+    }
+
+    #[test]
+    fn account_is_rechecked_after_reconnect() {
+        let sockets = Sockets::new("re");
+        let first = FakeDiscord::start_as(sockets.0.clone(), "1");
+        let mut manager = sockets.manager();
+        tick_until_accounts(&mut manager, &["1"]);
+        manager.select_account(Some("1"));
+        manager.update(&activity("before")).unwrap();
+        assert!(first.log.has_set_activity_with_state("before"));
+
+        // Same socket, other account: update reconnects internally.
+        first.stop();
+        let second = FakeDiscord::start_as(sockets.0.clone(), "2");
+        let _ = manager.update(&activity("after"));
+        tick_until_accounts(&mut manager, &["2"]);
+        assert!(!second.log.has_set_activity_with_state("after"));
+        second.stop();
+    }
+
+    #[test]
+    fn same_account_on_two_clients_is_listed_once() {
+        let sockets = Sockets::new("dup");
+        let a = FakeDiscord::start_as(sockets.0.clone(), "7");
+        let b = FakeDiscord::start_as(sockets.1.clone(), "7");
+        let mut manager = sockets.manager();
+        manager.select_account(Some("7"));
+        let _ = manager.update(&activity("both"));
+        let ok = wait_until(
+            || {
+                manager.tick();
+                a.log.has_set_activity_with_state("both")
+                    && b.log.has_set_activity_with_state("both")
+            },
+            Duration::from_secs(10),
+        );
+        assert!(ok);
+        assert_eq!(ids(&manager), ["7"]);
+        a.stop();
+        b.stop();
+    }
+
+    #[test]
+    fn timer_alone_notices_a_discord_restart() {
+        let sockets = Sockets::new("tick");
+        let first = FakeDiscord::start_as(sockets.0.clone(), "1");
+        let mut manager = sockets.manager();
+        tick_until_accounts(&mut manager, &["1"]);
+        manager.update(&activity("song")).unwrap();
+
+        first.stop();
+        tick_until_accounts(&mut manager, &[]);
+        let second = FakeDiscord::start_as(sockets.0.clone(), "1");
+        tick_until_accounts(&mut manager, &["1"]);
+        assert!(second.log.has_set_activity_with_state("song"));
+
+        // A steady connection is probed about every 10s, not every tick.
+        let sent = second.log.set_activity_count();
+        let end = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < end {
+            manager.tick();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(second.log.set_activity_count(), sent + 1);
+        second.stop();
+    }
+
+    /// Decode the framed replies the extension would receive, minus logs.
+    fn replies(mut bytes: &[u8]) -> Vec<Value> {
+        let mut out = Vec::new();
+        while !bytes.is_empty() {
+            let len = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+            let value: Value = serde_json::from_slice(&bytes[4..4 + len]).unwrap();
+            if value.get("data").is_none() {
+                out.push(value);
+            }
+            bytes = &bytes[4 + len..];
+        }
+        out
+    }
+
+    #[test]
+    fn extension_messages_drive_accounts_and_selection() {
+        let sockets = Sockets::new("app");
+        let mut manager = sockets.manager();
+        let mut stdout = Vec::new();
+        assert!(app::dispatch(
+            &json!({"getNativeVersion": true}),
+            &mut manager,
+            &mut stdout
+        ));
+        assert_eq!(
+            replies(&stdout),
+            [
+                json!({"nativeVersion": app::NATIVE_VERSION}),
+                json!({"discordAccounts": []})
+            ]
+        );
+
+        let a = FakeDiscord::start_as(sockets.0.clone(), "1");
+        let b = FakeDiscord::start_as(sockets.1.clone(), "2");
+        stdout.clear();
+        let ok = wait_until(
+            || app::tick(&mut manager, &mut stdout) && manager.accounts().len() == 2,
+            Duration::from_secs(25),
+        );
+        assert!(ok);
+        let announced = replies(&stdout);
+        let last = announced.last().unwrap()["discordAccounts"]
+            .as_array()
+            .unwrap();
+        assert!(last.contains(&json!({"id": "1", "name": "user1"})));
+        assert!(last.contains(&json!({"id": "2", "name": "user2"})));
+
+        // Unchanged lists are not repeated.
+        stdout.clear();
+        assert!(app::tick(&mut manager, &mut stdout));
+        assert!(stdout.is_empty());
+
+        // The selection also holds across the YouTube Music app switch.
+        for (state, app) in [("video", "youtube"), ("music", "youtubeMusic")] {
+            let message = json!({
+                "presenceData": {"state": state},
+                "jsApplicationType": app,
+                "discordAccountId": "2"
+            });
+            assert!(app::dispatch(&message, &mut manager, &mut stdout));
+            let ok = wait_until(
+                || app::tick(&mut manager, &mut stdout) && b.log.has_set_activity_with_state(state),
+                Duration::from_secs(25),
+            );
+            assert!(ok, "{state} must reach the selected account");
+        }
+        tick_until_accounts(&mut manager, &["1", "2"]);
+        assert_eq!(a.log.set_activity_count(), 0);
+        a.stop();
+        b.stop();
+    }
 }
 
 #[test]
@@ -714,7 +965,7 @@ fn windows_relaunch_recovers_with_continuous_updates_and_replay() {
 fn manager_baseline_survives_failed_update_and_clear_forgets_it() {
     // No Discord anywhere: update fails, but baseline must be kept for
     // replay; after clear it must be gone. (Platform-independent.)
-    let mut manager = PresenceManager::new();
+    let mut manager = PresenceManager::with_discovery(Vec::new);
     let _ = manager.update(&activity("will-replay"));
     assert_eq!(
         manager.last_activity().map(|a| a.state.as_deref()),

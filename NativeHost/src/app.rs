@@ -6,15 +6,16 @@
 //! - `{ "presenceData": "#*IDLE*#" }` → clear everywhere.
 //! - `{ "presenceData": {...}, "jsApplicationType": ... }` → update,
 //!   switching the Discord application first when the type changed.
-//! - `{ "getNativeVersion": true }` → version reply.
+//!   `discordAccountId` limits it to one account (absent/empty = all).
+//! - `{ "getNativeVersion": true }` → version and Discord account list.
 //!
-//! Dispatch order: idle string first, then presenceData, then version —
-//! first, then presenceData, then getNativeVersion. Stdout is written
+//! The account list is also sent whenever it changes. Dispatch order:
+//! idle string, then presenceData, then getNativeVersion. Stdout is written
 //! only through [`crate::native_messaging`]; diagnostics go to stderr.
 
 use std::io::Write;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::activity;
 use crate::discord::{error_message, success_message, AppKind, PresenceManager, IDLE_MESSAGE};
@@ -27,9 +28,27 @@ use crate::native_messaging::write_message;
 /// identical.
 pub const NATIVE_VERSION: &str = "1.7.0";
 
-/// Handle one incoming message. Returns false only if writing the reply
-/// failed (host stdout broken -> nothing more can be delivered).
+/// Handle one incoming message, then report any account change it caused.
+/// Returns false when the host should stop (stdout broken or a malformed
+/// presence payload).
 pub fn dispatch(message: &Value, manager: &mut PresenceManager, stdout: &mut impl Write) -> bool {
+    handle_message(message, manager, stdout) && report_account_change(manager, stdout)
+}
+
+/// Periodic work between messages. Returns false if stdout is broken.
+pub fn tick(manager: &mut PresenceManager, stdout: &mut impl Write) -> bool {
+    manager.tick();
+    report_account_change(manager, stdout)
+}
+
+fn report_account_change(manager: &mut PresenceManager, stdout: &mut impl Write) -> bool {
+    match manager.take_account_change() {
+        Some(accounts) => reply(stdout, &json!({ "discordAccounts": accounts })),
+        None => true,
+    }
+}
+
+fn handle_message(message: &Value, manager: &mut PresenceManager, stdout: &mut impl Write) -> bool {
     // Collect background discovery/connect results at every message
     // boundary. This is non-blocking: it never waits on a pipe open.
     // Newly connected endpoints get the last activity replayed here.
@@ -52,6 +71,7 @@ pub fn dispatch(message: &Value, manager: &mut PresenceManager, stdout: &mut imp
         }
         match serde_json::from_value::<activity::Activity>(presence_value.clone()) {
             Ok(activity) => {
+                manager.select_account(message.get("discordAccountId").and_then(Value::as_str));
                 handle_update(message, manager, &activity, stdout);
             }
             Err(e) => {
@@ -70,10 +90,13 @@ pub fn dispatch(message: &Value, manager: &mut PresenceManager, stdout: &mut imp
         if !reply(stdout, &success_message("VERSION_REQUEST_RECEIVED")) {
             return false;
         }
-        return reply(
-            stdout,
-            &serde_json::json!({"nativeVersion": NATIVE_VERSION}),
-        );
+        // The account list, even when empty, is also how the extension
+        // learns that this host supports account selection.
+        return reply(stdout, &json!({ "nativeVersion": NATIVE_VERSION }))
+            && reply(
+                stdout,
+                &json!({ "discordAccounts": manager.report_accounts() }),
+            );
     }
 
     // Unknown shape (e.g. legacy-only fields without presenceData):
@@ -126,7 +149,6 @@ fn reply(stdout: &mut impl Write, value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn version_matches_extension_requirement() {

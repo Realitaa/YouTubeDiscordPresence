@@ -15,6 +15,7 @@
 pub mod client;
 pub mod manager;
 
+pub use client::DiscordUser;
 pub use manager::{error_message, success_message, AppKind, PresenceManager};
 
 use std::sync::OnceLock;
