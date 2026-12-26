@@ -82,17 +82,18 @@
       <Publish Dialog="BrowseDlg" Control="OK" Event="SpawnDialog" Value="InvalidDirDlg" Order="4" Condition="NOT ($(var.Valid))" />
       <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
 
-      <!-- Search both scopes, "Just me" first. -->
+      <!-- Search both scopes, "Just me" first. The second pass has another
+           condition only because identical events are not allowed. -->
       <Publish Dialog="WelcomeDlg" Control="Next" Property="ALLUSERS" Value="{}" Order="1" Condition="NOT Installed" />
       <Publish Dialog="WelcomeDlg" Control="Next" Property="WIX_UPGRADE_DETECTED" Value="{}" Order="2" Condition="NOT Installed" />
       <Publish Dialog="WelcomeDlg" Control="Next" Property="WIX_DOWNGRADE_DETECTED" Value="{}" Order="3" Condition="NOT Installed" />
       <Publish Dialog="WelcomeDlg" Control="Next" Event="DoAction" Value="FindRelatedProducts" Order="4" Condition="NOT Installed" />
       <Publish Dialog="WelcomeDlg" Control="Next" Property="FOUNDME" Value="[WIX_UPGRADE_DETECTED][WIX_DOWNGRADE_DETECTED]" Order="5" Condition="NOT Installed" />
       <Publish Dialog="WelcomeDlg" Control="Next" Property="ALLUSERS" Value="1" Order="6" Condition="NOT Installed" />
-      <Publish Dialog="WelcomeDlg" Control="Next" Property="WIX_UPGRADE_DETECTED" Value="{}" Order="7" Condition="NOT Installed" />
-      <Publish Dialog="WelcomeDlg" Control="Next" Property="WIX_DOWNGRADE_DETECTED" Value="{}" Order="8" Condition="NOT Installed" />
-      <Publish Dialog="WelcomeDlg" Control="Next" Event="DoAction" Value="FindRelatedProducts" Order="9" Condition="NOT Installed" />
-      <Publish Dialog="WelcomeDlg" Control="Next" Property="FOUNDALL" Value="[WIX_UPGRADE_DETECTED][WIX_DOWNGRADE_DETECTED]" Order="10" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Property="WIX_UPGRADE_DETECTED" Value="{}" Order="7" Condition="ALLUSERS = 1 AND NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Property="WIX_DOWNGRADE_DETECTED" Value="{}" Order="8" Condition="ALLUSERS = 1 AND NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="DoAction" Value="FindRelatedProducts" Order="9" Condition="ALLUSERS = 1 AND NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Property="FOUNDALL" Value="[WIX_UPGRADE_DETECTED][WIX_DOWNGRADE_DETECTED]" Order="10" Condition="ALLUSERS = 1 AND NOT Installed" />
       <Publish Dialog="WelcomeDlg" Control="Next" Property="INSTALLSCOPE" Value="ALL" Order="11" Condition="FOUNDALL AND NOT FOUNDME" />
       <Publish Dialog="WelcomeDlg" Control="Next" Property="INSTALLSCOPE" Value="ME" Order="12" Condition="FOUNDME" />
       <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="FolderScopeDlg" Order="13" Condition="NOT Installed" />
