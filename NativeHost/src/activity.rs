@@ -1,8 +1,9 @@
 //! Typed Activity model matching the payload the immutable extension sends.
 //!
 //! The extension (`Extension/background.js`, `generatePresenceData()`) builds:
-//! `{ details, state, assets{...}, timestamps{start,end ms}, type, buttons?,
-//! status_display_type? }` and sends it verbatim inside `presenceData`.
+//! `{ details, details_url?, state, state_url?, assets{...},
+//! timestamps{start,end? ms}, type, status_display_type? }` (extensions
+//! before 1.9.0 sent `buttons` instead of the two URLs) and sends it verbatim inside `presenceData`.
 //! The host forwards that object to Discord (with epoch-ms normalisation,
 //! see below). This module mirrors that shape exactly: fields the extension
 //! sends are present, fields it never sends are omitted from serialization.
@@ -164,8 +165,14 @@ pub struct Activity {
     pub status_display_type: Option<StatusDisplayType>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
+    /// Makes `details` (the title) clickable; extension 1.9.0+.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// Makes `state` (the channel/artist) clickable; extension 1.9.0+.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamps: Option<Timestamps>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -9,9 +9,9 @@
 
 **YouTubeDiscordPresence** (YTDP) is a desktop application and browser extension used to create a detailed rich presence for YouTube and YouTube Music on Discord. Only **Windows (x64)** is supported, although more operating systems may be supported in the future.
 
-<br>
+<img height="40px" src="Screenshots/memberListStatus.png">
 
-<img height="300px" src="Screenshots/newUiExample.png">
+<img height="120px" src="Screenshots/musicPresence.png">
 
 ---
 
@@ -55,8 +55,6 @@ Still confused? Watch the **installation tutorial** on YouTube using [**<ins>thi
 ---
 
 ## Troubleshooting/Known Issues
-
-- The `Listen Along` and `View Channel` buttons in the rich presence don't show when looking at your own profile, but it will show for others. See the example image above. This is a Discord [**<ins>limitation</ins>**](https://github.com/discordjs/RPC/issues/180#issuecomment-2313232518).
 
 - YouTubeDiscordPresence only works with the desktop application of Discord, **not the browser version.**
 

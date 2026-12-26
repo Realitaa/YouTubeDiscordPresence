@@ -96,6 +96,22 @@ fn extension_livestream_roundtrips() {
 }
 
 #[test]
+fn extension_1_9_links_and_live_timer_reach_discord_unchanged() {
+    let input = json!({
+        "details": "Song - Artist",
+        "details_url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+        "state": "Artist",
+        "state_url": "https://music.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw",
+        "assets": { "large_image": "https://i.ytimg.com/vi/x/hq.jpg", "large_text": "Album" },
+        "timestamps": { "start": 1796578613041i64 },
+        "type": 2,
+        "status_display_type": 1
+    });
+    let activity: Activity = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&activity).unwrap(), input);
+}
+
+#[test]
 fn fractional_epoch_timestamps_are_truncated() {
     // Exact shape observed live from the extension service worker:
     // duration/timeLeft are fractional seconds, so start/end are floats.
@@ -170,7 +186,7 @@ fn extension_reply_formats_match_nodehost() {
 
 #[test]
 fn version_matches_extension_requirement() {
-    // Extension/background.js: REQUIRED_NATIVE_VERSION = "1.7.0".
-    assert_eq!(NATIVE_VERSION, "1.7.0");
-    assert_eq!(env!("CARGO_PKG_VERSION"), "1.7.0");
+    // Extension/background.js: REQUIRED_NATIVE_VERSION = "1.8.0".
+    assert_eq!(NATIVE_VERSION, "1.8.0");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "1.8.0");
 }

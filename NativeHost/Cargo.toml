@@ -1,11 +1,11 @@
 [package]
 name = "youtube-discord-presence-host"
-version = "1.7.0"
+version = "1.8.0"
 edition = "2021"
 description = "Rust Native Messaging Host for the YouTubeDiscordPresence browser extension"
 license = "MIT"
 
-# The extension compares this version against REQUIRED_NATIVE_VERSION ("1.7.0")
+# The extension compares this version against REQUIRED_NATIVE_VERSION ("1.8.0")
 # in Extension/background.js. Keep in lock-step with the extension.
 
 [lib]

@@ -27,21 +27,21 @@
   Build (Windows, from this directory, after a release build of the
   host in NativeHost/, i.e. cargo build with the release profile):
       dotnet tool install -g wix
-      wix build YTDPsetup.wxs -d Version=1.7.1 -o YTDPsetup.msi
+      wix build YTDPsetup.wxs -d Version=1.8.1 -o YTDPsetup.msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
 
   <!--
     Version is the MSI package version only (passed by CI from the
     release tag). It is NOT the Native Host protocol version: the
-    host reports 1.7.0 (Cargo.toml, NATIVE_VERSION in src/app.rs) and
-    the extension only requires >= REQUIRED_NATIVE_VERSION ("1.7.0").
-    It MUST be greater than the upstream package version (1.7.0) so
+    host reports 1.8.0 (Cargo.toml, NATIVE_VERSION in src/app.rs) and
+    the extension only requires >= REQUIRED_NATIVE_VERSION ("1.8.0").
+    It MUST be greater than the upstream package version (1.8.0) so
     MajorUpgrade treats this package as newer. Do not synchronize the
     two versions.
   -->
   <?ifndef Version?>
-  <?define Version = "1.7.1"?>
+  <?define Version = "1.8.1"?>
   <?endif?>
 
   <Package Name="YouTubeDiscordPresence"

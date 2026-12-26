@@ -34,7 +34,9 @@ now = int(time.time() * 1000)
 send({
     "presenceData": {
         "details": "Never Gonna Give You Up",
+        "details_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
         "state": "by Rick Astley",
+        "state_url": "https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw",
         "assets": {
             "large_image": "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg",
             "large_text": "Never Gonna Give You Up",
@@ -43,7 +45,6 @@ send({
         },
         "timestamps": {"start": now - 60500.25, "end": now + 150000.75},
         "type": 3,
-        "buttons": [{"label": "Watch Video", "url": "https://youtube.com/watch?v=dQw4w9WgXcQ"}],
     },
     "jsApplicationType": "youtube",
 })

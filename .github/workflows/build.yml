@@ -1,12 +1,12 @@
 name: Build & Release
 
-# - Push a tag like v1.7.1 (or v1.7.1-rc1 for a pre-release) to build every
+# - Push a tag like v1.8.1 (or v1.8.1-rc1 for a pre-release) to build every
 #   platform and publish a GitHub Release with the installers + SHA256SUMS.
 # - Run manually (workflow_dispatch) for a dry run: everything is built and
 #   tested, artifacts are uploaded to the run, but no Release is created.
 #
 # The tag is the PACKAGE version (MSI ProductVersion, release name). It is
-# independent of the Native Host protocol version (NATIVE_VERSION = 1.7.0 in
+# independent of the Native Host protocol version (NATIVE_VERSION = 1.8.0 in
 # src/app.rs), which the browser extension compares against.
 
 on:
@@ -56,7 +56,7 @@ jobs:
           # v5 is the last line without it and reads the v4 schema used here.
           dotnet tool install --global wix --version 5.0.2
           $wixArgs = @("build", "YTDPsetup.wxs", "-arch", "x64", "-o", "YTDPsetup.msi")
-          # MSI versions are numeric: v1.7.1-rc1 -> 1.7.1. Without a tag
+          # MSI versions are numeric: v1.8.1-rc1 -> 1.8.1. Without a tag
           # (manual dry run) the default in YTDPsetup.wxs is used.
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $v = ($env:GITHUB_REF_NAME -replace '^v', '') -replace '-.*$', ''
@@ -145,6 +145,9 @@ jobs:
         timeout-minutes: 10
         working-directory: NativeHost
         run: cargo test
+
+      - name: Run extension tests
+        run: node --test tests/*.test.js
 
       - name: Lint
         working-directory: NativeHost
@@ -268,7 +271,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=""
-          # v1.7.1-rc1 etc. are published as pre-releases.
+          # v1.8.1-rc1 etc. are published as pre-releases.
           case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \

@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use presenceforge::ipc::Opcode;
 use presenceforge::sync::DiscordIpcClient;
 use presenceforge::PipeConfig;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::activity::Activity;
@@ -39,11 +40,69 @@ pub(crate) const CONNECT_TIMEOUT_MS: u64 = 15_000;
 /// manager's reconnect-once path promptly instead of stalling fan-out.
 pub(crate) const RESPONSE_TIMEOUT_MS: u64 = 5_000;
 
+/// The Discord account logged in behind one endpoint, as announced in
+/// its READY dispatch and offered to the extension for selection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiscordUser {
+    pub id: String,
+    pub name: String,
+}
+
+impl DiscordUser {
+    /// `None` when the READY payload carries no usable account: the
+    /// connection still works, it just cannot be selected.
+    pub fn from_ready(ready: &Value) -> Option<Self> {
+        let user = ready.get("data")?.get("user")?;
+        let text = |key: &str| {
+            user.get(key)
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+        };
+        let id = text("id")?;
+        let username = text("username")?;
+        // "0" marks accounts migrated to unique usernames.
+        let name = match text("discriminator") {
+            Some(d) if d != "0" => format!("{username}#{d}"),
+            _ => username.to_string(),
+        };
+        Some(Self {
+            id: id.to_string(),
+            name,
+        })
+    }
+}
+
+/// Why a SET_ACTIVITY exchange failed.
+#[derive(Debug)]
+pub(crate) enum SendError {
+    /// Discord answered, but refused the activity. The connection is fine.
+    Rejected(String),
+    /// The connection is dead or unresponsive.
+    Connection(String),
+}
+
+impl std::fmt::Display for SendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected(e) | Self::Connection(e) => f.write_str(e),
+        }
+    }
+}
+
+type Connected = (DiscordIpcClient, Option<DiscordUser>);
+
 /// A single Discord endpoint (one discovered socket/pipe).
 pub(crate) struct Endpoint {
     pub(crate) path: String,
     pub(crate) pipe_number: u8,
-    pub(crate) client: Option<DiscordIpcClient>,
+    client: Option<DiscordIpcClient>,
+    /// Account behind the live connection.
+    user: Option<DiscordUser>,
+    /// Whether Discord may be showing an activity we sent on this
+    /// connection. Stays true after a failed send: it may have landed.
+    has_presence: bool,
+    /// Last completed exchange (handshake or SET_ACTIVITY response).
+    last_exchange: Instant,
     pending_connect: Option<ConnectAttempt>,
     next_generation: u64,
 }
@@ -54,6 +113,9 @@ impl Endpoint {
             path,
             pipe_number,
             client: None,
+            user: None,
+            has_presence: false,
+            last_exchange: Instant::now(),
             pending_connect: None,
             next_generation: 0,
         }
@@ -69,14 +131,66 @@ impl Endpoint {
         self.client.is_some()
     }
 
-    /// Take the client out so retry logic can re-borrow freely; a failed
-    /// reconnect simply leaves the endpoint disconnected.
-    pub(crate) fn take_client(&mut self) -> Option<DiscordIpcClient> {
-        self.client.take()
+    /// Account behind the live connection, if connected and announced.
+    pub(crate) fn user(&self) -> Option<&DiscordUser> {
+        self.client.as_ref().and(self.user.as_ref())
     }
 
-    pub(crate) fn restore_client(&mut self, client: DiscordIpcClient) {
+    pub(crate) fn has_presence(&self) -> bool {
+        self.has_presence
+    }
+
+    pub(crate) fn idle_for(&self) -> Duration {
+        self.last_exchange.elapsed()
+    }
+
+    fn install(&mut self, (client, user): Connected) {
         self.client = Some(client);
+        self.user = user;
+        self.has_presence = false;
+        self.last_exchange = Instant::now();
+    }
+
+    /// Forget a dead connection; discovery retries the path later.
+    pub(crate) fn drop_client(&mut self) {
+        self.client = None;
+        self.user = None;
+        self.has_presence = false;
+    }
+
+    /// Send one SET_ACTIVITY (`None` = clear) and wait for its response.
+    /// Also picks up an account change announced on the open connection.
+    pub(crate) fn send(&mut self, activity: Option<&Activity>) -> Result<(), SendError> {
+        let Some(client) = self.client.as_mut() else {
+            return Err(SendError::Connection("not connected".to_string()));
+        };
+        self.has_presence |= activity.is_some();
+        let result = set_activity_on(client, activity, &mut self.user);
+        if !matches!(result, Err(SendError::Connection(_))) {
+            self.last_exchange = Instant::now();
+        }
+        if result.is_ok() {
+            self.has_presence = activity.is_some();
+        }
+        result
+    }
+
+    /// Reopen the connection once. The account may differ afterwards.
+    /// On failure the endpoint is left disconnected.
+    pub(crate) fn reconnect(&mut self) -> Result<(), String> {
+        let Some(mut client) = self.client.take() else {
+            return Err("not connected".to_string());
+        };
+        match client.reconnect() {
+            Ok(ready) => {
+                self.install((client, DiscordUser::from_ready(&ready)));
+                Ok(())
+            }
+            Err(e) => {
+                self.drop_client();
+                Err(e.to_string())
+            }
+        }
     }
 
     /// Start a background connect for this endpoint if none is running.
@@ -129,7 +243,7 @@ impl Endpoint {
             (pending.generation(), pending.receiver.try_recv())
         };
         match result {
-            Ok(Ok(client)) => {
+            Ok(Ok(connected)) => {
                 // Re-check generation after recv: a newer attempt may
                 // have been installed while this result was in flight.
                 // A stale success is dropped (closed), never installed.
@@ -137,13 +251,13 @@ impl Endpoint {
                     self.pending_connect.as_ref().map(|p| p.generation()) == Some(generation);
                 self.pending_connect = None;
                 if !still_current {
-                    drop(client);
+                    drop(connected);
                     return Some(Err(format!(
                         "connect result for {} gen {} superseded; discarded",
                         self.path, generation
                     )));
                 }
-                self.client = Some(client);
+                self.install(connected);
                 Some(Ok(()))
             }
             Ok(Err(e)) => {
@@ -213,7 +327,7 @@ pub(crate) struct ConnectAttempt {
     generation: u64,
     path: String,
     started: Instant,
-    receiver: mpsc::Receiver<Result<DiscordIpcClient, String>>,
+    receiver: mpsc::Receiver<Result<Connected, String>>,
 }
 
 impl ConnectAttempt {
@@ -231,20 +345,20 @@ impl ConnectAttempt {
     }
 
     fn spawn(generation: u64, path: String, app_id: String) -> Self {
-        let (tx, rx) = mpsc::channel::<Result<DiscordIpcClient, String>>();
+        let (tx, rx) = mpsc::channel::<Result<Connected, String>>();
         let worker_path = path.clone();
         std::thread::spawn(move || {
-            let result = (|| -> Result<DiscordIpcClient, String> {
+            let result = (|| -> Result<Connected, String> {
                 let mut client = DiscordIpcClient::new_with_config_and_timeout(
                     app_id.as_str(),
                     Some(PipeConfig::CustomPath(worker_path.clone())),
                     CONNECT_TIMEOUT_MS,
                 )
                 .map_err(|e| format!("socket connect to {worker_path} failed: {e}"))?;
-                client
+                let ready = client
                     .connect()
                     .map_err(|e| format!("handshake on {worker_path} failed: {e}"))?;
-                Ok(client)
+                Ok((client, DiscordUser::from_ready(&ready)))
             })();
             // Receiver may be gone (attempt abandoned); the client in
             // `result` is then dropped here and closed by its Drop impl.
@@ -270,14 +384,16 @@ impl std::fmt::Debug for ConnectAttempt {
 
 /// Sends SET_ACTIVITY for `activity` (None = clear) and drains responses
 /// until the nonce matches. Returns Err with a human-readable reason when
-/// Discord reports an error or the connection fails.
-pub(crate) fn set_activity_on(
+/// Discord reports an error or the connection fails. A READY seen while
+/// draining (account switched inside Discord) replaces `user`.
+fn set_activity_on(
     client: &mut DiscordIpcClient,
     activity: Option<&Activity>,
-) -> Result<(), String> {
+    user: &mut Option<DiscordUser>,
+) -> Result<(), SendError> {
     let nonce = uuid::Uuid::new_v4().to_string();
     let activity_value = match activity {
-        Some(a) => serde_json::to_value(a).map_err(|e| e.to_string())?,
+        Some(a) => serde_json::to_value(a).map_err(|e| SendError::Rejected(e.to_string()))?,
         None => Value::Null,
     };
     let payload = json!({
@@ -287,7 +403,7 @@ pub(crate) fn set_activity_on(
     });
     client
         .send_message(Opcode::Frame, &payload)
-        .map_err(|e| format!("send failed: {e}"))?;
+        .map_err(|e| SendError::Connection(format!("send failed: {e}")))?;
 
     // Bound the wait for Discord's nonce-matched response. Without this,
     // a Discord that accepts the frame but never answers wedges fan-out
@@ -298,21 +414,29 @@ pub(crate) fn set_activity_on(
     let deadline = Instant::now() + Duration::from_millis(RESPONSE_TIMEOUT_MS);
     loop {
         if Instant::now() >= deadline {
-            return Err(format!(
+            return Err(SendError::Connection(format!(
                 "timed out after {RESPONSE_TIMEOUT_MS}ms waiting for Discord response"
-            ));
+            )));
         }
         let (opcode, response) = client
             .recv_message()
-            .map_err(|e| format!("recv failed: {e}"))?;
+            .map_err(|e| SendError::Connection(format!("recv failed: {e}")))?;
         if opcode != Opcode::Frame {
             continue;
         }
+        if response.get("evt").and_then(|e| e.as_str()) == Some("READY") {
+            *user = DiscordUser::from_ready(&response);
+            continue;
+        }
         if response.get("evt").and_then(|e| e.as_str()) == Some("ERROR") {
-            return Err(format!("Discord returned error: {response}"));
+            return Err(SendError::Rejected(format!(
+                "Discord returned error: {response}"
+            )));
         }
         if let Some(err) = response.get("error") {
-            return Err(format!("Discord returned error: {err}"));
+            return Err(SendError::Rejected(format!(
+                "Discord returned error: {err}"
+            )));
         }
         if response.get("nonce").and_then(|n| n.as_str()) == Some(nonce.as_str()) {
             return Ok(());
@@ -324,6 +448,27 @@ pub(crate) fn set_activity_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_user_names_follow_discord_conventions() {
+        let user = |u: Value| DiscordUser::from_ready(&json!({"data": {"user": u}}));
+        let name = |u: Value| user(u).map(|u| u.name);
+        assert_eq!(
+            name(json!({"id": "1", "username": "a", "discriminator": "0"})).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            name(json!({"id": "1", "username": "a", "discriminator": "0042"})).as_deref(),
+            Some("a#0042")
+        );
+        assert_eq!(
+            name(json!({"id": "1", "username": "a"})).as_deref(),
+            Some("a")
+        );
+        assert!(user(json!({"id": "", "username": "a"})).is_none());
+        assert!(user(json!({"id": "1"})).is_none());
+        assert!(DiscordUser::from_ready(&json!({})).is_none());
+    }
 
     #[test]
     fn connect_budget_covers_slow_flatpak_handshake() {

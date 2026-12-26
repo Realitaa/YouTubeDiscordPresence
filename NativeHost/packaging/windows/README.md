@@ -15,12 +15,12 @@ install is a normal MSI major upgrade: no uninstall, no regedit.
 | Registry cleanup on uninstall | **No** (`DeleteAtUninstall=FALSE`) | Yes (WiX default removes the values) |
 | Manifest `path` | `"YTDPwin.exe"` (relative) | same |
 | UpgradeCode | `{E382DBD1-8EDE-47B6-A376-403178519F67}` | same |
-| ProductVersion | `1.7.0` | from the release tag (must be > `1.7.0`; default `1.7.1`) |
+| ProductVersion | `1.8.0` | from the release tag (must be > `1.8.0`; default `1.8.1`) |
 | Prerequisites | .NET Framework 4.7.2 bootstrapper | None |
 
 `ProductVersion` is the **package** version only. The Native Host
-protocol version stays `1.7.0` (`Cargo.toml`, `NATIVE_VERSION`); the
-extension only requires `>= REQUIRED_NATIVE_VERSION` (`1.7.0`). The
+protocol version stays `1.8.0` (`Cargo.toml`, `NATIVE_VERSION`); the
+extension only requires `>= REQUIRED_NATIVE_VERSION` (`1.8.0`). The
 two are independent and must not be auto-synchronized.
 
 Per-machine install needs administrator rights (one UAC prompt), as
@@ -44,7 +44,7 @@ cd NativeHost
 cargo build --release        # produces target\release\youtubediscordpresence-host.exe
 cd packaging\windows
 dotnet tool install --global wix
-wix build YTDPsetup.wxs -arch x64 -d Version=1.7.1 -o YTDPsetup.msi
+wix build YTDPsetup.wxs -arch x64 -d Version=1.8.1 -o YTDPsetup.msi
 ```
 
 The `.wxs` references `..\..\target\release\youtubediscordpresence-host.exe`
@@ -60,7 +60,7 @@ and installs it as `YTDPwin.exe`.
      → `...main.json`
    - `HKLM\SOFTWARE\Mozilla\NativeMessagingHosts\com.ytdp.discord.presence`
      → `...main-firefox.json`
-4. Open Chrome with the extension: popup shows `Desktop: v1.7.0`.
+4. Open Chrome with the extension: popup shows `Desktop: v1.8.0`.
 5. Play a YouTube video with Discord desktop running (Share my
    activity on): presence appears. Pause: presence clears.
 6. Close Discord, reopen it: presence recovers without restarting
