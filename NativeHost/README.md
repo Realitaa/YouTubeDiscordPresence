@@ -130,8 +130,7 @@ Registration uses the registry keys
 (and the Firefox equivalent), whose default value is the path to the
 manifest JSON. The `.msi` installer registers the same names under `HKLM`;
 see [`packaging/windows/README.md`](packaging/windows/README.md). The host
-is tested on Windows through the patcher. The `.msi` is only tested by CI
-(install and uninstall).
+is tested on Windows through both the `.msi` and the patcher.
 
 ## Run
 
