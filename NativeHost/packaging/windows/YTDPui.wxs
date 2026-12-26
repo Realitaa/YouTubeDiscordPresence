@@ -11,8 +11,10 @@
   install is replaced.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <?define Mismatch = "(INSTALLSCOPE = &quot;ME&quot; AND FOUNDALL) OR (INSTALLSCOPE = &quot;ALL&quot; AND FOUNDME)"?>
-  <?define Valid = "WIXUI_INSTALLDIR_VALID = &quot;1&quot;"?>
+  <!-- INSTALLSCOPE: 1 = everyone, 2 = just me. Numbers, because entities
+       for quotes are not decoded inside a define. -->
+  <?define Mismatch = "(INSTALLSCOPE = 2 AND FOUNDALL) OR (INSTALLSCOPE = 1 AND FOUNDME)"?>
+  <?define Valid = "WIXUI_INSTALLDIR_VALID = 1"?>
 
   <Fragment>
     <UI Id="YTDPui">
@@ -21,7 +23,7 @@
       <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
       <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
       <Property Id="WIXUI_INSTALLDIR" Value="APPLICATIONFOLDER" />
-      <Property Id="INSTALLSCOPE" Value="ME" />
+      <Property Id="INSTALLSCOPE" Value="2" />
       <Property Id="ARPNOMODIFY" Value="1" />
 
       <DialogRef Id="BrowseDlg" />
@@ -54,8 +56,8 @@
         <Control Id="ScopeLabel" Type="Text" X="20" Y="115" Width="320" Height="12" NoPrefix="yes" Text="Install for yourself, or for anyone who uses this computer:" />
         <Control Id="Scope" Type="RadioButtonGroup" X="20" Y="130" Width="320" Height="40" Property="INSTALLSCOPE">
           <RadioButtonGroup Property="INSTALLSCOPE">
-            <RadioButton Value="ALL" X="0" Y="0" Width="300" Height="16" Text="&amp;Everyone" />
-            <RadioButton Value="ME" X="0" Y="18" Width="300" Height="16" Text="Just &amp;me" />
+            <RadioButton Value="1" X="0" Y="0" Width="300" Height="16" Text="&amp;Everyone" />
+            <RadioButton Value="2" X="0" Y="18" Width="300" Height="16" Text="Just &amp;me" />
           </RadioButtonGroup>
         </Control>
         <Control Id="Existing" Type="Text" X="20" Y="185" Width="320" Height="30" Hidden="yes" NoPrefix="yes"
@@ -94,8 +96,8 @@
       <Publish Dialog="WelcomeDlg" Control="Next" Property="WIX_DOWNGRADE_DETECTED" Value="{}" Order="8" Condition="ALLUSERS = 1 AND NOT Installed" />
       <Publish Dialog="WelcomeDlg" Control="Next" Event="DoAction" Value="FindRelatedProducts" Order="9" Condition="ALLUSERS = 1 AND NOT Installed" />
       <Publish Dialog="WelcomeDlg" Control="Next" Property="FOUNDALL" Value="[WIX_UPGRADE_DETECTED][WIX_DOWNGRADE_DETECTED]" Order="10" Condition="ALLUSERS = 1 AND NOT Installed" />
-      <Publish Dialog="WelcomeDlg" Control="Next" Property="INSTALLSCOPE" Value="ALL" Order="11" Condition="FOUNDALL AND NOT FOUNDME" />
-      <Publish Dialog="WelcomeDlg" Control="Next" Property="INSTALLSCOPE" Value="ME" Order="12" Condition="FOUNDME" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Property="INSTALLSCOPE" Value="1" Order="11" Condition="FOUNDALL AND NOT FOUNDME" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Property="INSTALLSCOPE" Value="2" Order="12" Condition="FOUNDME" />
       <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="FolderScopeDlg" Order="13" Condition="NOT Installed" />
       <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="14" Condition="Installed AND PATCH" />
 
@@ -107,8 +109,8 @@
       <Publish Dialog="FolderScopeDlg" Control="Next" Event="DoAction" Value="WixUIValidatePath_X64" Order="2" />
       <Publish Dialog="FolderScopeDlg" Control="Next" Event="SpawnDialog" Value="InvalidDirDlg" Order="3" Condition="NOT ($(var.Valid))" />
       <Publish Dialog="FolderScopeDlg" Control="Next" Event="SpawnDialog" Value="OtherScopeDlg" Order="4" Condition="$(var.Valid) AND ($(var.Mismatch))" />
-      <Publish Dialog="FolderScopeDlg" Control="Next" Property="ALLUSERS" Value="{}" Order="5" Condition="INSTALLSCOPE = &quot;ME&quot;" />
-      <Publish Dialog="FolderScopeDlg" Control="Next" Property="ALLUSERS" Value="1" Order="6" Condition="INSTALLSCOPE = &quot;ALL&quot;" />
+      <Publish Dialog="FolderScopeDlg" Control="Next" Property="ALLUSERS" Value="{}" Order="5" Condition="INSTALLSCOPE = 2" />
+      <Publish Dialog="FolderScopeDlg" Control="Next" Property="ALLUSERS" Value="1" Order="6" Condition="INSTALLSCOPE = 1" />
       <Publish Dialog="FolderScopeDlg" Control="Next" Property="WIX_UPGRADE_DETECTED" Value="{}" Order="7" />
       <Publish Dialog="FolderScopeDlg" Control="Next" Property="WIX_DOWNGRADE_DETECTED" Value="{}" Order="8" />
       <Publish Dialog="FolderScopeDlg" Control="Next" Event="DoAction" Value="FindRelatedProducts" Order="9" />
