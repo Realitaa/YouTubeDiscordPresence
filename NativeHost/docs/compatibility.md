@@ -144,7 +144,8 @@ Not tested / limitations:
   private working set, against roughly 10–19 MB for the Node host. The
   `.msi` installer also works on that machine, and CI installs and
   uninstalls it on every build. From 1.8.2 it replaces an upstream
-  install; CI checks that against the real upstream 1.8.0 `.msi`. The 1.8.1
+  install, confirmed on that machine and by CI against the real upstream
+  1.8.0 `.msi`. The 1.8.1
   `.msi` did not: it left the Node host in place (see
   `packaging/windows/README.md`).
 - macOS: CI builds and runs the tests on a macOS runner, and they pass.
