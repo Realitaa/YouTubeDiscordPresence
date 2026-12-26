@@ -19,7 +19,7 @@ changed to accommodate this host.
 | Message | Meaning | Host action |
 |---|---|---|
 | `{"getNativeVersion": true}` | Version query (sent on connect, and whenever the stored version status is stale) | Reply `VERSION_REQUEST_RECEIVED`, `{"nativeVersion": "1.8.0"}`, then `{"discordAccounts": [...]}` |
-| `{"presenceData": {...}, "jsApplicationType": "youtube"\|"youtubeMusic", "discordAccountId": "", ...}` | Presence update; `presenceData` is the final Discord activity object, legacy fields (`cppData`, `jsTitle`, …) are ignored | Reply `UPDATE_REQUEST_RECEIVED`, then fan out; reply `PRESENCE_UPDATING_ERROR` + clear when every endpoint fails |
+| `{"presenceData": {...}, "jsApplicationType": "youtube"\|"youtubeMusic", "discordAccountId": "", ...}` | Presence update; `presenceData` is the final Discord activity object, legacy fields (`cppData`, `jsTitle`, …) are ignored | Reply `UPDATE_REQUEST_RECEIVED`, then fan out; reply `PRESENCE_UPDATING_ERROR` when no endpoint accepts it (the activity is kept for replay, nothing is cleared) |
 | `{"presenceData": "#*IDLE*#"}` | Idle / playback stopped | Reply `CLEAR_REQUEST_RECEIVED`, then clear everywhere |
 
 Dispatch order: idle string first, then `presenceData`, then
@@ -117,6 +117,15 @@ Verified:
   input) and `tests/extension_contract.rs` (Watching/Listening/
   livestream payloads, fractional timestamps, reply formats, version
   pin). No browser or Discord needed.
+- `tests/discord_lifecycle.rs`: relaunch recovery, account selection
+  (only the chosen account shows presence, offline accounts recover,
+  replay never leaks, reconnects re-check the account) and the
+  `extension_messages_drive_accounts_and_selection` path. These use fake
+  endpoints, so no Discord is needed.
+- `node --test tests/*.test.js` in the repository root: the extension
+  tests, run in CI.
+- CI manual run on the fork (`build.yml`, Windows, Linux, and macOS
+  jobs): build and tests pass on all three.
 - Manual stdio test (`manual_test.py`) against a running Discord
   desktop app on Linux: version query, YouTube update
   (`PRESENCE_UPDATED`), idle clear, clean EOF exit 0.
@@ -128,11 +137,16 @@ Not tested / limitations:
 
 - Discord kill/restart cycle live: reconnect-once is implemented, but a
   full restart E2E against a user's running Discord was not performed.
-- Windows: tested by the fork's maintainer on a dual-boot machine
-  (memory use measured against the Node host). The `.msi` installer is
-  built by CI; its install path has not been verified separately.
-- macOS: socket discovery relies on PresenceForge's `$TMPDIR`
-  handling; no macOS E2E run yet.
+- Windows: tested by the fork's maintainer on a dual-boot machine. The
+  patcher (`windows-patch/ApplyPatch.ps1`) replaced the Node `YTDPwin.exe`
+  with the Rust binary under the same name, and presence showed in
+  Discord. Memory use in Task Manager (several snapshots) was 0.3–0.5 MB
+  private working set, against roughly 10–19 MB for the Node host. The
+  `.msi` installer is built by CI; its install path has not been verified
+  separately.
+- macOS: CI builds and runs the tests on a macOS runner, and they pass.
+  Socket discovery relies on PresenceForge's `$TMPDIR` handling. No macOS
+  device has run presence end to end yet.
 - Firefox E2E: registration follows the documented manifest shape;
   Chrome/Chromium E2E is the verified path.
 - Discord installed as `.deb`, Flatpak, or Snap: discovery enumerates
